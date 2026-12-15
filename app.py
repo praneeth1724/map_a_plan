@@ -8,7 +8,7 @@ import secrets
 import hashlib
 import sqlite3
 from email.message import EmailMessage
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 from urllib.parse import urlencode
 from typing import List, Literal
 
@@ -18,8 +18,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
-from google import genai
-from google.genai import types
+from openai import OpenAI
 
 load_dotenv()
 
@@ -218,7 +217,7 @@ div[data-testid="stMetric"] {
 """
 st.markdown(clean_html(STUDIO_CSS), unsafe_allow_html=True)
 
-DB_PATH = "questmap_v3.db"
+DB_PATH = "questmap_studio.db"
 
 
 # ==============================================================================
@@ -347,7 +346,7 @@ init_db()
 
 
 # ==============================================================================
-# PASSWORD VALIDATION, GMAIL OTP EMAIL SENDER & AUTHENTICATION
+# CONFIGURATION, STRICT PASSWORD VALIDATION, GMAIL OTP & GOOGLE OAUTH
 # ==============================================================================
 def get_config(key: str, default: str = "") -> str:
     if key in st.session_state and st.session_state[key]:
@@ -361,7 +360,7 @@ def get_config(key: str, default: str = "") -> str:
 
 
 def validate_strict_password(password: str) -> tuple[bool, str]:
-    """Enforces min 12 chars, at least 1 uppercase character, and at least 1 special character."""
+    """Enforces min 12 chars, at least 1 uppercase letter, and at least 1 special character."""
     if len(password) < 12:
         return False, "Password must be at least 12 characters long."
     if not re.search(r"[A-Z]", password):
@@ -466,7 +465,7 @@ def send_gmail_otp(recipient_gmail: str) -> tuple[bool, str]:
     if not sender_email or not sender_app_pwd:
         return (
             False,
-            "Gmail OTP SMTP is not configured on the server yet. Set `SMTP_GMAIL_USER` and `SMTP_GMAIL_APP_PASSWORD` in `.env`.",
+            "Gmail OTP SMTP is not configured yet. Set `SMTP_GMAIL_USER` and `SMTP_GMAIL_APP_PASSWORD` in Streamlit Secrets or `.env`.",
         )
 
     otp_code = f"{random.SystemRandom().randint(0, 999999):06d}"
@@ -555,7 +554,7 @@ def handle_google_oauth_callback(code: str, state: str):
     client_secret = get_config("GOOGLE_CLIENT_SECRET")
     redirect_uri = get_config("GOOGLE_REDIRECT_URI")
     if not (client_id and client_secret and redirect_uri):
-        return None, "Google OAuth credentials are not configured on the server."
+        return None, "Google OAuth credentials are not configured."
 
     token_resp = requests.post(
         "https://oauth2.googleapis.com/token",
@@ -721,7 +720,7 @@ def is_level_unlocked(levels: list[dict], level_number: int) -> bool:
 
 
 # ==============================================================================
-# GEMINI AI ENGINE (HIGH-AVAILABILITY FALLBACK + LOW THINKING)
+# GROQ AI ENGINE (ULTRA-FAST LPU INFERENCE + LAZY-LOADED STAGE MODULES)
 # ==============================================================================
 class LevelOutline(BaseModel):
     level_number: int
@@ -731,6 +730,12 @@ class LevelOutline(BaseModel):
 
 class RoadmapPlan(BaseModel):
     levels: List[LevelOutline] = Field(min_length=7, max_length=10)
+
+
+class StudyNotesOnly(BaseModel):
+    study_content: str = Field(
+        description="Clear, well-structured Markdown study guide with headings, bullet points, practical examples, and a quick summary."
+    )
 
 
 class QuizItem(BaseModel):
@@ -748,57 +753,66 @@ class FlashcardItem(BaseModel):
     back_text: str
 
 
-class LevelModule(BaseModel):
-    study_content: str
+class AssessmentOnly(BaseModel):
     flashcards: List[FlashcardItem] = Field(min_length=8, max_length=10)
-    questions: List[QuizItem] = Field(min_length=16, max_length=20)
+    questions: List[QuizItem] = Field(min_length=16, max_length=18)
 
 
-def get_gemini_client() -> genai.Client:
-    api_key = get_config("GEMINI_API_KEY")
+@st.cache_resource(show_spinner=False)
+def _build_cached_groq_client(api_key: str) -> OpenAI:
+    return OpenAI(base_url="https://api.groq.com/openai/v1", api_key=api_key)
+
+
+def get_groq_client() -> OpenAI:
+    api_key = get_config("GROQ_API_KEY")
     if not api_key:
-        raise ValueError("Missing GEMINI_API_KEY. Add it in the sidebar or your server .env.")
-    return genai.Client(api_key=api_key)
+        raise ValueError("Missing GROQ_API_KEY. Enter it in the sidebar or set it in Streamlit Secrets / `.env`.")
+    return _build_cached_groq_client(api_key)
 
 
-def get_model_priority_list() -> list[str]:
-    choice = st.session_state.get("selected_ai_model", "Auto (High-Availability)")
+def get_groq_model_list() -> list[str]:
+    choice = st.session_state.get("selected_ai_model", "Auto (Groq Fastest)")
     default_order = [
-        "gemini-3.6-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
     ]
-    if choice != "Auto (High-Availability)" and choice in default_order:
+    if choice != "Auto (Groq Fastest)" and choice in default_order:
         return [choice] + [m for m in default_order if m != choice]
     return default_order
 
 
-def call_gemini_structured(prompt: str, schema_cls):
-    client = get_gemini_client()
+def call_groq_structured(prompt: str, schema_cls):
+    client = get_groq_client()
+    schema_json = schema_cls.model_json_schema()
+    sys_msg = (
+        "You are an expert curriculum designer. Respond ONLY with a valid JSON object matching this exact JSON Schema:\n"
+        f"{schema_json}"
+    )
     errors = []
-    for model_name in get_model_priority_list():
+
+    for model_name in get_groq_model_list():
         for attempt in range(2):
             try:
-                response = client.models.generate_content(
+                resp = client.chat.completions.create(
                     model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=schema_cls,
-                        temperature=0.4,
-                        thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-                    ),
+                    messages=[
+                        {"role": "system", "content": sys_msg},
+                        {"role": "user", "content": prompt},
+                    ],
+                    response_format={"type": "json_object"},
+                    temperature=0.3,
                 )
-                return schema_cls.model_validate_json(response.text)
+                raw_json = resp.choices[0].message.content
+                return schema_cls.model_validate_json(raw_json)
             except Exception as e:
                 err_str = str(e)
-                errors.append(f"{model_name} (try {attempt + 1}): {err_str[:120]}")
-                if ("503" in err_str or "429" in err_str or "UNAVAILABLE" in err_str) and attempt == 0:
-                    time.sleep(2.5)
+                errors.append(f"{model_name} (try {attempt + 1}): {err_str[:140]}")
+                if ("429" in err_str or "503" in err_str) and attempt == 0:
+                    time.sleep(1.0)
                     continue
                 break
-    raise RuntimeError("All Gemini models are temporarily busy:\n" + "\n".join(errors))
+
+    raise RuntimeError("Groq AI request failed:\n" + "\n".join(errors))
 
 
 def generate_and_save_roadmap(user_id: int, full_name: str, age: int, goal: str, current_level: str, timeline: str):
@@ -813,7 +827,7 @@ def generate_and_save_roadmap(user_id: int, full_name: str, age: int, goal: str,
     Create 8 to 10 progressive stages from foundational basics (Level 1) to final mastery (Final Level).
     Each stage must have an engaging title and a 2-sentence preview of the exact topics inside.
     """
-    plan = call_gemini_structured(prompt, RoadmapPlan)
+    plan = call_groq_structured(prompt, RoadmapPlan)
 
     with get_conn() as conn:
         conn.execute(
@@ -834,44 +848,54 @@ def generate_and_save_roadmap(user_id: int, full_name: str, age: int, goal: str,
     record_activity_and_xp(user_id, xp_earned=50)
 
 
-def ensure_level_module(level: dict, goal: str, current_level: str):
-    if level["is_content_generated"] == 1:
-        with get_conn() as conn:
-            qs = conn.execute(
-                "SELECT * FROM quiz_questions WHERE level_id = ? ORDER BY id ASC", (level["id"],)
-            ).fetchall()
-            cards = conn.execute(
-                "SELECT * FROM flashcards WHERE level_id = ? ORDER BY id ASC", (level["id"],)
-            ).fetchall()
-        if len(qs) >= 15 and len(cards) >= 6:
-            return level["study_content"], [dict(c) for c in cards], [dict(q) for q in qs]
+def ensure_stage_notes(level: dict, goal: str, current_level: str) -> str:
+    """Fast Call 1: Generates only the study guide when opening an island (~1 second on Groq)."""
+    if level["is_content_generated"] == 1 and level["study_content"]:
+        return level["study_content"]
 
-    prompt = f"""
-    You are an expert curriculum designer creating Stage {level['level_number']} for:
-    - Overall Goal: {goal} ({current_level} level)
-    - Stage {level['level_number']} Title: {level['title']}
-    - Topics Covered: {level['short_description']}
-
-    Generate:
-    1. A clear, structured Markdown study guide with explanations, practical examples, and a quick-reference summary.
-    2. 8 to 10 active-recall flashcards (front prompt + concise back answer).
-    3. 18 multiple-choice questions (A, B, C, D) testing deep understanding of this stage, with exact answer letters and clear explanations.
-    """
-    module = call_gemini_structured(prompt, LevelModule)
-
+    prompt = (
+        f"Write a thorough, easy-to-follow Markdown study guide for Island {level['level_number']}: '{level['title']}' "
+        f"(Overall Goal: {goal}, Learner Level: {current_level}). Topics covered: {level['short_description']}. "
+        "Include clear section headings, intuitive explanations, 1–2 concrete practical examples, and a quick-review summary."
+    )
+    res = call_groq_structured(prompt, StudyNotesOnly)
     with get_conn() as conn:
         conn.execute(
             "UPDATE levels SET study_content = ?, is_content_generated = 1 WHERE id = ?",
-            (module.study_content, level["id"]),
+            (res.study_content, level["id"]),
         )
+    return res.study_content
+
+
+def ensure_stage_assessment(level: dict, goal: str, current_level: str):
+    """Fast Call 2: Generates flashcards & 16–18 quiz questions when visiting Flashcards or Quiz tabs."""
+    with get_conn() as conn:
+        qs = conn.execute(
+            "SELECT * FROM quiz_questions WHERE level_id = ? ORDER BY id ASC", (level["id"],)
+        ).fetchall()
+        cards = conn.execute(
+            "SELECT * FROM flashcards WHERE level_id = ? ORDER BY id ASC", (level["id"],)
+        ).fetchall()
+    if len(qs) >= 15 and len(cards) >= 6:
+        return [dict(c) for c in cards], [dict(q) for q in qs]
+
+    prompt = (
+        f"For Island {level['level_number']}: '{level['title']}' (Goal: {goal}, Level: {current_level}, "
+        f"Topics: {level['short_description']}), generate:\n"
+        "1. 8 active-recall flashcards (front_text prompt and concise back_text answer).\n"
+        "2. 16 to 18 multiple-choice questions (option_a, option_b, option_c, option_d, correct_option 'A'/'B'/'C'/'D', and clear 1-sentence explanation)."
+    )
+    res = call_groq_structured(prompt, AssessmentOnly)
+
+    with get_conn() as conn:
         conn.execute("DELETE FROM flashcards WHERE level_id = ?", (level["id"],))
-        for card in module.flashcards:
+        for card in res.flashcards:
             conn.execute(
                 "INSERT INTO flashcards (level_id, front_text, back_text) VALUES (?, ?, ?)",
                 (level["id"], card.front_text, card.back_text),
             )
         conn.execute("DELETE FROM quiz_questions WHERE level_id = ?", (level["id"],))
-        for q in module.questions:
+        for q in res.questions:
             conn.execute(
                 """
                 INSERT INTO quiz_questions
@@ -896,56 +920,40 @@ def ensure_level_module(level: dict, goal: str, current_level: str):
             "SELECT * FROM flashcards WHERE level_id = ? ORDER BY id ASC", (level["id"],)
         ).fetchall()
 
-    return module.study_content, [dict(c) for c in cards], [dict(q) for q in qs]
+    return [dict(c) for c in cards], [dict(q) for q in qs]
 
 
 def ask_ai_doubt_tutor(level: dict, goal: str, question: str) -> str:
-    client = get_gemini_client()
-    prompt = f"""
-    You are an encouraging, crystal-clear personal AI Tutor helping a student studying '{goal}'.
-    Current Stage: Level {level['level_number']} — {level['title']}
-    Stage Overview: {level['short_description']}
-    Reference Study Notes:
-    {level['study_content'][:3500]}
-
-    Student's Question: {question}
-
-    Give a clear, structured, easy-to-understand explanation with a concrete example.
-    """
-    for model_name in get_model_priority_list():
-        for attempt in range(2):
-            try:
-                resp = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-                    ),
-                )
-                return resp.text
-            except Exception as e:
-                if ("503" in str(e) or "429" in str(e) or "UNAVAILABLE" in str(e)) and attempt == 0:
-                    time.sleep(2.0)
-                    continue
-                break
-    return "All AI models are experiencing a brief traffic spike. Please wait 10 seconds and try again."
+    client = get_groq_client()
+    prompt = (
+        f"You are an encouraging, crystal-clear personal AI Tutor helping a student studying '{goal}'.\n"
+        f"Current Stage: Island {level['level_number']} — {level['title']}\n"
+        f"Context: {level['study_content'][:2500]}\n\n"
+        f"Student's Question: {question}\n"
+        "Give a clear, structured explanation with one concrete real-world example."
+    )
+    for model_name in get_groq_model_list():
+        try:
+            resp = client.chat.completions.create(
+                model=model_name,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.4,
+            )
+            return resp.choices[0].message.content
+        except Exception:
+            continue
+    return "AI Tutor is momentarily busy. Please try again in a few seconds."
 
 
 # ==============================================================================
-# ISOMETRIC MULTI-BIOME ADVENTURE GAME MAP SVG (MATCHING REFERENCE IMAGES)
+# ISOMETRIC MULTI-BIOME ADVENTURE GAME MAP SVG
 # ==============================================================================
 def render_isometric_adventure_map_svg(levels: list[dict], selected_level_num: int, session_token: str) -> str:
-    """
-    Renders a lush isometric floating-island & multi-biome adventure world
-    (inspired by the user's reference art: sky mist, emerald islands, cascading waterfalls,
-    golden temples, cherry-blossom & volcanic biomes, bridges, and winding stepping-stone paths).
-    """
     n = len(levels)
     width = 1100
     row_height = 155
     height = max(560, ((n + 1) // 2) * row_height + 170)
 
-    # Winding S-curve island coordinates
     coords = []
     for i in range(n):
         row = i // 2
@@ -972,23 +980,19 @@ def render_isometric_adventure_map_svg(levels: list[dict], selected_level_num: i
         '<feDropShadow dx="0" dy="12" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.22" />',
         '</filter>',
         '</defs>',
-        # Sky & Sun
         f'<rect width="{width}" height="{height}" fill="url(#skyBackdrop)" />',
         '<circle cx="550" cy="72" r="36" fill="#fef9c3" opacity="0.95" />',
         '<circle cx="550" cy="72" r="52" fill="#fef08a" opacity="0.35" />',
-        # Distant Mountain Silhouettes (like Reference Image 1)
         '<polygon points="0,320 95,110 210,320" fill="#94a3b8" opacity="0.32" />',
         '<polygon points="140,340 260,145 380,340" fill="#64748b" opacity="0.25" />',
         '<polygon points="740,330 870,120 1000,330" fill="#94a3b8" opacity="0.3" />',
         '<polygon points="900,350 1020,155 1120,350" fill="#64748b" opacity="0.24" />',
-        # Drifting Mist Ribbons & Flying Cranes
         '<path d="M 40 190 Q 260 150, 480 195 T 960 175" fill="none" stroke="#ffffff" stroke-width="16" stroke-linecap="round" opacity="0.45" />',
         '<path d="M 120 420 Q 420 380, 720 430 T 1060 400" fill="none" stroke="#ffffff" stroke-width="18" stroke-linecap="round" opacity="0.4" />',
         '<path d="M 120 115 Q 130 105, 140 115 Q 150 105, 160 115" fill="none" stroke="#ffffff" stroke-width="2.5" />',
         '<path d="M 940 135 Q 950 125, 960 135 Q 970 125, 980 135" fill="none" stroke="#ffffff" stroke-width="2.5" />',
     ]
 
-    # Winding River / Stepping-Stone Adventure Trails Connecting Islands
     for i in range(n - 1):
         x1, y1 = coords[i]
         x2, y2 = coords[i + 1]
@@ -1001,13 +1005,12 @@ def render_isometric_adventure_map_svg(levels: list[dict], selected_level_num: i
             f'<path d="M {x1} {y1} C {x1} {mid_y}, {x2} {mid_y}, {x2} {y2}" fill="none" stroke="{trail_inner}" stroke-width="6" stroke-dasharray="10,10" stroke-linecap="round" />',
         ])
 
-    # Biome Palettes matching Reference Images 1 & 2 (Emerald Meadow, Cherry Blossom, Golden Oasis, Mystic Volcano, Azure Sanctuary)
     biomes = [
-        {"top": "#4ade80", "cliff": "#15803d", "accent": "#facc15", "tree": "#166534", "water": True},   # Emerald Meadow & Waterfall
-        {"top": "#d8b4fe", "cliff": "#7e22ce", "accent": "#f472b6", "tree": "#db2777", "water": True},   # Cherry Blossom Sky Shrine
-        {"top": "#fcd34d", "cliff": "#b45309", "accent": "#fb7185", "tree": "#15803d", "water": False},  # Golden Citadel Oasis
-        {"top": "#2dd4bf", "cliff": "#0f766e", "accent": "#38bdf8", "tree": "#065f46", "water": True},   # Lagoon & Bridge Island
-        {"top": "#64748b", "cliff": "#1e293b", "accent": "#f97316", "tree": "#334155", "water": False},  # Shadow / Boss Fortress
+        {"top": "#4ade80", "cliff": "#15803d", "accent": "#facc15", "tree": "#166534", "water": True},
+        {"top": "#d8b4fe", "cliff": "#7e22ce", "accent": "#f472b6", "tree": "#db2777", "water": True},
+        {"top": "#fcd34d", "cliff": "#b45309", "accent": "#fb7185", "tree": "#15803d", "water": False},
+        {"top": "#2dd4bf", "cliff": "#0f766e", "accent": "#38bdf8", "tree": "#065f46", "water": True},
+        {"top": "#64748b", "cliff": "#1e293b", "accent": "#f97316", "tree": "#334155", "water": False},
     ]
 
     for i, lvl in enumerate(levels):
@@ -1017,20 +1020,15 @@ def render_isometric_adventure_map_svg(levels: list[dict], selected_level_num: i
         completed = lvl["is_completed"] == 1
         is_selected = selected_level_num == lvl["level_number"]
 
-        # Floating Isometric Island Base + Cliff Rock + Waterfall
         island_group = [
             '<g filter="url(#islandShadow)">',
-            # Waterfall cascade on water islands
             (
                 f'<rect x="{x - 95}" y="{y + 12}" width="24" height="78" rx="6" fill="url(#waterfallGrad)" />'
                 if biome["water"]
                 else ""
             ),
-            # Isometric 3D cliff underbelly
             f'<polygon points="{x - 165},{y + 8} {x},{y + 68} {x + 165},{y + 8} {x + 125},{y + 52} {x},{y + 88} {x - 125},{y + 52}" fill="{biome["cliff"]}" />',
-            # Isometric diamond plateau top
             f'<polygon points="{x},{y - 46} {x + 168},{y + 8} {x},{y + 58} {x - 168},{y + 8}" fill="{biome["top"]}" stroke="#ffffff" stroke-width="2" />',
-            # Stylized Pagoda / Shrine Silhouette & Foliage on Island
             f'<rect x="{x - 115}" y="{y - 26}" width="28" height="22" rx="3" fill="#fef3c7" stroke="#92400e" stroke-width="1.5" />',
             f'<polygon points="{x - 122},{y - 26} {x - 101},{y - 42} {x - 80},{y - 26}" fill="{biome["accent"]}" />',
             f'<circle cx="{x + 108}" cy="{y - 12}" r="14" fill="{biome["tree"]}" />',
@@ -1039,7 +1037,6 @@ def render_isometric_adventure_map_svg(levels: list[dict], selected_level_num: i
         ]
         svg.extend(island_group)
 
-        # Interactive Stage Pedestal & Banner
         if completed:
             ped_fill = "#10b981"
             ped_stroke = "#064e3b"
@@ -1094,7 +1091,6 @@ def render_isometric_adventure_map_svg(levels: list[dict], selected_level_num: i
         else:
             svg.extend(node_svg)
 
-    # Bottom Clouds Framing the Sky World (like Reference Image 1)
     svg.extend([
         f'<ellipse cx="140" cy="{height - 12}" rx="170" ry="34" fill="#ffffff" opacity="0.92" />',
         f'<ellipse cx="520" cy="{height - 6}" rx="210" ry="30" fill="#ffffff" opacity="0.88" />',
@@ -1109,7 +1105,7 @@ def render_isometric_adventure_map_svg(levels: list[dict], selected_level_num: i
 # ==============================================================================
 def render_auth_page():
     if "auth_screen" not in st.session_state:
-        st.session_state["auth_screen"] = "login"  # "login" | "signup" | "reset"
+        st.session_state["auth_screen"] = "login"
 
     st.markdown(
         clean_html(
@@ -1117,10 +1113,10 @@ def render_auth_page():
             <div class="studio-banner" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
                 <div>
                     <span style="background:rgba(255,255,255,0.2); padding:4px 12px; border-radius:999px; font-size:0.78rem; font-weight:700;">
-                        QUESTMAP STUDIO • VERSION 3.0
+                        QUESTMAP STUDIO • GROQ AI EDITION
                     </span>
                     <h1 style="margin-top:8px; font-size:1.85rem;">Explore Floating Study Worlds & Master Any Skill</h1>
-                    <p style="opacity:0.92; margin-top:4px;">Interactive isometric adventure maps, AI study notes, flashcards, boss quizzes & analytics.</p>
+                    <p style="opacity:0.92; margin-top:4px;">Interactive isometric adventure maps, instant AI study notes, flashcards, boss quizzes & analytics.</p>
                 </div>
             </div>
             """
@@ -1134,9 +1130,6 @@ def render_auth_page():
 
         screen = st.session_state["auth_screen"]
 
-        # ------------------------------------------------------------------
-        # PAGE 1: LOG IN (Existing Username or Gmail + Google OAuth)
-        # ------------------------------------------------------------------
         if screen == "login":
             st.markdown("## 🔐 Log In to QuestMap")
             st.caption("Use your existing **Username** or **Gmail address** to enter your study world.")
@@ -1179,9 +1172,6 @@ def render_auth_page():
                 st.session_state["auth_screen"] = "reset"
                 st.rerun()
 
-        # ------------------------------------------------------------------
-        # PAGE 2: SIGN UP (Dedicated New Page Requiring Gmail + Strict Password)
-        # ------------------------------------------------------------------
         elif screen == "signup":
             if st.button("← Back to Log In"):
                 st.session_state["auth_screen"] = "login"
@@ -1241,9 +1231,6 @@ def render_auth_page():
                         else:
                             st.error(msg)
 
-        # ------------------------------------------------------------------
-        # PAGE 3: PASSWORD RESET VIA GMAIL 6-DIGIT OTP
-        # ------------------------------------------------------------------
         elif screen == "reset":
             if st.button("← Back to Log In"):
                 st.session_state["auth_screen"] = "login"
@@ -1390,25 +1377,23 @@ def render_organized_sidebar(user: dict, user_maps: list[dict], active_map: dict
             st.caption("No study roadmaps yet.")
 
         st.markdown("---")
-        st.markdown("##### ⚙️ SYSTEM")
+        st.markdown("##### ⚡ GROQ AI ENGINE")
         st.selectbox(
-            "AI Model",
+            "Model",
             options=[
-                "Auto (High-Availability)",
-                "gemini-3.6-flash",
-                "gemini-3.5-flash-lite",
-                "gemini-4-hydrogen",
-                "gemini-4-neon",
+                "Auto (Groq Fastest)",
+                "llama-3.3-70b-versatile",
+                "llama-3.1-8b-instant",
             ],
             key="selected_ai_model",
         )
-        if not get_config("GEMINI_API_KEY"):
-            key_in = st.text_input("Gemini API Key", type="password", placeholder="Paste AIza... key")
+        if not get_config("GROQ_API_KEY"):
+            key_in = st.text_input("Groq API Key", type="password", placeholder="Paste gsk_... key")
             if key_in:
-                st.session_state["GEMINI_API_KEY"] = key_in
+                st.session_state["GROQ_API_KEY"] = key_in
                 st.rerun()
         else:
-            st.caption("🟢 Gemini AI Engine Online")
+            st.caption("🟢 Groq LPU Connected")
 
         if st.button("🚪  Log Out", use_container_width=True):
             delete_session_token(session_token)
@@ -1426,7 +1411,7 @@ def render_create_map_view(user: dict, has_existing_maps: bool):
             """
             <div class="studio-banner">
                 <h2>✨ Create a New Adventure Study World</h2>
-                <p style="margin-top:6px;">Enter your learning goal and QuestMap AI will generate floating islands, study guides, flashcards, and boss quizzes.</p>
+                <p style="margin-top:6px;">Enter your learning goal and Groq AI will generate floating islands, study guides, flashcards, and boss quizzes in seconds.</p>
             </div>
             """
         ),
@@ -1460,7 +1445,7 @@ def render_create_map_view(user: dict, has_existing_maps: bool):
                 if not full_name.strip() or not goal.strip() or not timeline.strip():
                     st.error("Please fill in your Name, Study Plan/Goal, and Target Timeline.")
                 else:
-                    with st.spinner("🤖 Building your floating island curriculum map..."):
+                    with st.spinner("⚡ Groq AI is generating your floating island curriculum map..."):
                         try:
                             generate_and_save_roadmap(user["id"], full_name, age, goal, current_level, timeline)
                             st.session_state["creating_new_map"] = False
@@ -1472,7 +1457,7 @@ def render_create_map_view(user: dict, has_existing_maps: bool):
 
 
 # ==============================================================================
-# MAIN ADVENTURE MAP & 4-TAB STAGE ARENA
+# MAIN ADVENTURE MAP & 4-TAB STAGE ARENA (LAZY-LOADED FOR INSTANT SPEED)
 # ==============================================================================
 def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], session_token: str):
     completed_count = sum(1 for l in levels if l["is_completed"] == 1)
@@ -1557,20 +1542,19 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
     st.markdown("---")
     st.markdown(f"### 🏝️ Island {active_lvl['level_number']} Arena: {active_lvl['title']}")
 
-    with st.spinner("🤖 Loading AI Study Guide, Flashcards & Boss Quiz..."):
+    with st.spinner("⚡ Loading Study Guide..."):
         try:
-            study_notes, flashcards, questions = ensure_level_module(
-                active_lvl, study_map["goal"], study_map["current_level"]
-            )
+            study_notes = ensure_stage_notes(active_lvl, study_map["goal"], study_map["current_level"])
+            active_lvl["study_content"] = study_notes
         except Exception as e:
-            st.error(f"AI Module Error: {e}")
+            st.error(f"Study Guide Error: {e}")
             return
 
     tab_notes, tab_cards, tab_quiz, tab_tutor = st.tabs(
         [
             "📖 Study Guide & Export",
-            f"🃏 Flashcards ({len(flashcards)})",
-            f"📝 Boss Quiz ({len(questions)} Qs)",
+            "🃏 Flashcards",
+            "📝 Boss Quiz (16–18 Qs)",
             "🤖 AI Doubt-Solver Tutor",
         ]
     )
@@ -1591,6 +1575,15 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
         st.markdown("</div>", unsafe_allow_html=True)
 
     with tab_cards:
+        with st.spinner("⚡ Loading Flashcards..."):
+            try:
+                flashcards, questions = ensure_stage_assessment(
+                    active_lvl, study_map["goal"], study_map["current_level"]
+                )
+            except Exception as e:
+                st.error(f"Flashcard Error: {e}")
+                flashcards, questions = [], []
+
         if flashcards:
             idx_key = f"fc_idx_{active_lvl['id']}"
             flip_key = f"fc_flip_{active_lvl['id']}"
@@ -1634,138 +1627,148 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                 st.rerun()
 
     with tab_quiz:
-        missed_qs = [q for q in questions if q["last_missed"] == 1]
-
-        m_col1, m_col2, m_col3 = st.columns([1.4, 1.2, 1])
-        quiz_mode = m_col1.radio(
-            "Quiz Mode",
-            options=["Full Stage Quiz", f"Retry Wrong Answers Only ({len(missed_qs)})"],
-            horizontal=True,
-            key=f"qmode_{active_lvl['id']}",
-        )
-        use_timer = m_col2.checkbox("⏱️ Enable 15-Min Exam Timer", key=f"timer_chk_{active_lvl['id']}")
-        m_col3.markdown(
-            f"<div style='padding-top:8px; text-align:right;'><span class='badge-pill badge-indigo'>Best: {active_lvl['best_quiz_score']:.0f}% (Need 70%)</span></div>",
-            unsafe_allow_html=True,
-        )
-
-        active_questions = missed_qs if (quiz_mode.startswith("Retry") and len(missed_qs) > 0) else questions
-        if quiz_mode.startswith("Retry") and len(missed_qs) == 0:
-            st.info("No missed questions from your last attempt! Running the Full Stage Quiz.")
-
-        timer_start_key = f"q_start_{active_lvl['id']}"
-        if timer_start_key not in st.session_state:
-            st.session_state[timer_start_key] = time.time()
-
-        if use_timer:
-            elapsed = int(time.time() - st.session_state[timer_start_key])
-            remaining = max(0, 15 * 60 - elapsed)
-            mins, secs = divmod(remaining, 60)
-            st.warning(f"⏱️ Exam Timer Active — Remaining: **{mins:02d}:{secs:02d}**")
-
-        with st.form(key=f"v3_quiz_form_{active_lvl['id']}"):
-            user_answers = {}
-            for idx, q in enumerate(active_questions, start=1):
-                st.markdown(f"**Q{idx}. {q['question_text']}**")
-                opts = {
-                    "A": f"A) {q['option_a']}",
-                    "B": f"B) {q['option_b']}",
-                    "C": f"C) {q['option_c']}",
-                    "D": f"D) {q['option_d']}",
-                }
-                user_answers[q["id"]] = st.radio(
-                    f"Q{idx}",
-                    options=list(opts.keys()),
-                    format_func=lambda k, m=opts: m[k],
-                    index=None,
-                    key=f"v3_ans_{active_lvl['id']}_{q['id']}",
-                    label_visibility="collapsed",
+        with st.spinner("⚡ Preparing Boss Quiz..."):
+            try:
+                _, questions = ensure_stage_assessment(
+                    active_lvl, study_map["goal"], study_map["current_level"]
                 )
-                st.markdown("<hr style='border-color:#e2e8f0; margin:10px 0;'>", unsafe_allow_html=True)
+            except Exception as e:
+                st.error(f"Quiz Error: {e}")
+                questions = []
 
-            submitted_quiz = st.form_submit_button("✅ Submit Assessment & Earn XP", use_container_width=True)
+        if questions:
+            missed_qs = [q for q in questions if q["last_missed"] == 1]
 
-        if submitted_quiz:
-            unanswered = sum(1 for v in user_answers.values() if v is None)
-            if unanswered > 0:
-                st.warning(f"Please answer all {len(active_questions)} questions ({unanswered} left).")
-            else:
-                duration_sec = int(time.time() - st.session_state.get(timer_start_key, time.time()))
+            m_col1, m_col2, m_col3 = st.columns([1.4, 1.2, 1])
+            quiz_mode = m_col1.radio(
+                "Quiz Mode",
+                options=["Full Stage Quiz", f"Retry Wrong Answers Only ({len(missed_qs)})"],
+                horizontal=True,
+                key=f"qmode_{active_lvl['id']}",
+            )
+            use_timer = m_col2.checkbox("⏱️ Enable 15-Min Exam Timer", key=f"timer_chk_{active_lvl['id']}")
+            m_col3.markdown(
+                f"<div style='padding-top:8px; text-align:right;'><span class='badge-pill badge-indigo'>Best: {active_lvl['best_quiz_score']:.0f}% (Need 70%)</span></div>",
+                unsafe_allow_html=True,
+            )
+
+            active_questions = missed_qs if (quiz_mode.startswith("Retry") and len(missed_qs) > 0) else questions
+            if quiz_mode.startswith("Retry") and len(missed_qs) == 0:
+                st.info("No missed questions from your last attempt! Running the Full Stage Quiz.")
+
+            timer_start_key = f"q_start_{active_lvl['id']}"
+            if timer_start_key not in st.session_state:
                 st.session_state[timer_start_key] = time.time()
 
-                correct_hits = 0
-                review_rows = []
-                with get_conn() as conn:
-                    for idx, q in enumerate(active_questions, start=1):
-                        picked = user_answers[q["id"]]
-                        is_ok = picked == q["correct_option"]
-                        if is_ok:
-                            correct_hits += 1
-                        conn.execute(
-                            "UPDATE quiz_questions SET last_missed = ? WHERE id = ?",
-                            (0 if is_ok else 1, q["id"]),
+            if use_timer:
+                elapsed = int(time.time() - st.session_state[timer_start_key])
+                remaining = max(0, 15 * 60 - elapsed)
+                mins, secs = divmod(remaining, 60)
+                st.warning(f"⏱️ Exam Timer Active — Remaining: **{mins:02d}:{secs:02d}**")
+
+            with st.form(key=f"v3_quiz_form_{active_lvl['id']}"):
+                user_answers = {}
+                for idx, q in enumerate(active_questions, start=1):
+                    st.markdown(f"**Q{idx}. {q['question_text']}**")
+                    opts = {
+                        "A": f"A) {q['option_a']}",
+                        "B": f"B) {q['option_b']}",
+                        "C": f"C) {q['option_c']}",
+                        "D": f"D) {q['option_d']}",
+                    }
+                    user_answers[q["id"]] = st.radio(
+                        f"Q{idx}",
+                        options=list(opts.keys()),
+                        format_func=lambda k, m=opts: m[k],
+                        index=None,
+                        key=f"v3_ans_{active_lvl['id']}_{q['id']}",
+                        label_visibility="collapsed",
+                    )
+                    st.markdown("<hr style='border-color:#e2e8f0; margin:10px 0;'>", unsafe_allow_html=True)
+
+                submitted_quiz = st.form_submit_button("✅ Submit Assessment & Earn XP", use_container_width=True)
+
+            if submitted_quiz:
+                unanswered = sum(1 for v in user_answers.values() if v is None)
+                if unanswered > 0:
+                    st.warning(f"Please answer all {len(active_questions)} questions ({unanswered} left).")
+                else:
+                    duration_sec = int(time.time() - st.session_state.get(timer_start_key, time.time()))
+                    st.session_state[timer_start_key] = time.time()
+
+                    correct_hits = 0
+                    review_rows = []
+                    with get_conn() as conn:
+                        for idx, q in enumerate(active_questions, start=1):
+                            picked = user_answers[q["id"]]
+                            is_ok = picked == q["correct_option"]
+                            if is_ok:
+                                correct_hits += 1
+                            conn.execute(
+                                "UPDATE quiz_questions SET last_missed = ? WHERE id = ?",
+                                (0 if is_ok else 1, q["id"]),
+                            )
+                            review_rows.append((idx, q, picked, is_ok))
+
+                        score_pct = round((correct_hits / len(active_questions)) * 100.0, 1)
+                        new_best = (
+                            max(active_lvl["best_quiz_score"], score_pct)
+                            if len(active_questions) >= 15
+                            else active_lvl["best_quiz_score"]
                         )
-                        review_rows.append((idx, q, picked, is_ok))
+                        passed = 1 if new_best >= 70.0 else 0
 
-                    score_pct = round((correct_hits / len(active_questions)) * 100.0, 1)
-                    new_best = (
-                        max(active_lvl["best_quiz_score"], score_pct)
-                        if len(active_questions) >= 15
-                        else active_lvl["best_quiz_score"]
+                        conn.execute(
+                            "UPDATE levels SET best_quiz_score = ?, quiz_passed = ? WHERE id = ?",
+                            (new_best, passed, active_lvl["id"]),
+                        )
+                        conn.execute(
+                            """
+                            INSERT INTO quiz_attempts
+                            (user_id, map_id, level_id, level_number, level_title, mode, score_pct, correct_count, total_count, duration_sec)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                user["id"],
+                                study_map["id"],
+                                active_lvl["id"],
+                                active_lvl["level_number"],
+                                active_lvl["title"],
+                                "Retry Wrong" if quiz_mode.startswith("Retry") else "Full Quiz",
+                                score_pct,
+                                correct_hits,
+                                len(active_questions),
+                                duration_sec,
+                            ),
+                        )
+
+                    xp_gain = correct_hits * 10
+                    record_activity_and_xp(user["id"], xp_earned=xp_gain)
+
+                    st.session_state[f"v3_last_res_{active_lvl['id']}"] = {
+                        "score": score_pct,
+                        "correct": correct_hits,
+                        "total": len(active_questions),
+                        "xp": xp_gain,
+                        "rows": review_rows,
+                    }
+                    st.rerun()
+
+            last_res = st.session_state.get(f"v3_last_res_{active_lvl['id']}")
+            if last_res:
+                if last_res["score"] >= 70.0:
+                    st.success(
+                        f"🎉 Passed! Score: **{last_res['score']}%** ({last_res['correct']}/{last_res['total']}) • Earned **+{last_res['xp']} XP**!"
                     )
-                    passed = 1 if new_best >= 70.0 else 0
-
-                    conn.execute(
-                        "UPDATE levels SET best_quiz_score = ?, quiz_passed = ? WHERE id = ?",
-                        (new_best, passed, active_lvl["id"]),
-                    )
-                    conn.execute(
-                        """
-                        INSERT INTO quiz_attempts
-                        (user_id, map_id, level_id, level_number, level_title, mode, score_pct, correct_count, total_count, duration_sec)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            user["id"],
-                            study_map["id"],
-                            active_lvl["id"],
-                            active_lvl["level_number"],
-                            active_lvl["title"],
-                            "Retry Wrong" if quiz_mode.startswith("Retry") else "Full Quiz",
-                            score_pct,
-                            correct_hits,
-                            len(active_questions),
-                            duration_sec,
-                        ),
+                else:
+                    st.error(
+                        f"Score: **{last_res['score']}%** ({last_res['correct']}/{last_res['total']}) • Earned **+{last_res['xp']} XP**. Score **70%+** on the Full Stage Quiz to unlock completion."
                     )
 
-                xp_gain = correct_hits * 10
-                record_activity_and_xp(user["id"], xp_earned=xp_gain)
-
-                st.session_state[f"v3_last_res_{active_lvl['id']}"] = {
-                    "score": score_pct,
-                    "correct": correct_hits,
-                    "total": len(active_questions),
-                    "xp": xp_gain,
-                    "rows": review_rows,
-                }
-                st.rerun()
-
-        last_res = st.session_state.get(f"v3_last_res_{active_lvl['id']}")
-        if last_res:
-            if last_res["score"] >= 70.0:
-                st.success(
-                    f"🎉 Passed! Score: **{last_res['score']}%** ({last_res['correct']}/{last_res['total']}) • Earned **+{last_res['xp']} XP**!"
-                )
-            else:
-                st.error(
-                    f"Score: **{last_res['score']}%** ({last_res['correct']}/{last_res['total']}) • Earned **+{last_res['xp']} XP**. Score **70%+** on the Full Stage Quiz to unlock completion."
-                )
-
-            with st.expander("🔍 Detailed Answer Explanations", expanded=False):
-                for idx, q, picked, is_ok in last_res["rows"]:
-                    icon = "✅" if is_ok else "❌"
-                    st.markdown(f"{icon} **Q{idx}:** Picked `{picked}` | Answer `{q['correct_option']}` — *{q['explanation']}*")
+                with st.expander("🔍 Detailed Answer Explanations", expanded=False):
+                    for idx, q, picked, is_ok in last_res["rows"]:
+                        icon = "✅" if is_ok else "❌"
+                        st.markdown(f"{icon} **Q{idx}:** Picked `{picked}` | Answer `{q['correct_option']}` — *{q['explanation']}*")
 
     with tab_tutor:
         st.caption(f"Ask any doubt about **Island {active_lvl['level_number']}: {active_lvl['title']}**.")
@@ -1787,7 +1790,7 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                         "INSERT INTO tutor_messages (level_id, role, content) VALUES (?, 'user', ?)",
                         (active_lvl["id"], doubt_q.strip()),
                     )
-                with st.spinner("🤖 AI Tutor is writing an explanation..."):
+                with st.spinner("⚡ AI Tutor is writing an explanation..."):
                     reply = ask_ai_doubt_tutor(active_lvl, study_map["goal"], doubt_q.strip())
                 with get_conn() as conn:
                     conn.execute(
@@ -2030,7 +2033,7 @@ def render_account_view(user: dict, user_maps: list[dict], session_token: str):
                     unsafe_allow_html=True,
                 )
             else:
-                st.caption("Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` in `.env` to enable one-click Google linking.")
+                st.caption("Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` to enable one-click Google linking.")
 
         st.markdown("---")
         if st.button("🚪 Log Out of QuestMap Studio", use_container_width=True):
