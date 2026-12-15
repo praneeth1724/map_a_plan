@@ -437,34 +437,30 @@ def render_game_map_svg(levels: list[dict], selected_level_num: int | None) -> s
     row_height = 135
     height = max(360, ((n + 1) // 2) * row_height + 120)
 
-    # Zig-zag game board coordinates (2 nodes per row for crisp readability)
     coords = []
     for i in range(n):
         row = i // 2
         col = i % 2
         if row % 2 == 1:
-            col = 1 - col  # Snake/winding path
+            col = 1 - col
         x = 260 if col == 0 else 740
         y = 85 + row * row_height
         coords.append((x, y))
 
     svg_parts = [
         f'<svg viewBox="0 0 {width} {height}" width="100%" style="background: radial-gradient(circle at 50% 30%, #0d1d42 0%, #050914 100%); border: 1px solid #1d4ed8; border-radius: 16px; box-shadow: 0 0 30px rgba(29, 78, 216, 0.3);">',
-        """
-        <defs>
-            <pattern id="cyberGrid" width="40" height="40" patternUnits="userSpaceOnUse">
-                <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e3a8a" stroke-width="0.6" stroke-opacity="0.35"/>
-            </pattern>
-            <filter id="blueGlow" x="-40%" y="-40%" width="180%" height="180%">
-                <feGaussianBlur stdDeviation="6" result="blur" />
-                <feComposite in="SourceGraphic" in2="blur" operator="over" />
-            </filter>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#cyberGrid)" />
-        """,
+        '<defs>',
+        '<pattern id="cyberGrid" width="40" height="40" patternUnits="userSpaceOnUse">',
+        '<path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e3a8a" stroke-width="0.6" stroke-opacity="0.35"/>',
+        '</pattern>',
+        '<filter id="blueGlow" x="-40%" y="-40%" width="180%" height="180%">',
+        '<feGaussianBlur stdDeviation="6" result="blur" />',
+        '<feComposite in="SourceGraphic" in2="blur" operator="over" />',
+        '</filter>',
+        '</defs>',
+        '<rect width="100%" height="100%" fill="url(#cyberGrid)" />',
     ]
 
-    # Draw connecting paths between levels
     for i in range(n - 1):
         x1, y1 = coords[i]
         x2, y2 = coords[i + 1]
@@ -477,7 +473,6 @@ def render_game_map_svg(levels: list[dict], selected_level_num: int | None) -> s
             f'fill="none" stroke="{stroke_color}" stroke-width="5" {dash} stroke-linecap="round" />'
         )
 
-    # Draw level nodes & topic badges
     for i, lvl in enumerate(levels):
         x, y = coords[i]
         unlocked = is_level_unlocked(levels, lvl["level_number"])
@@ -512,46 +507,44 @@ def render_game_map_svg(levels: list[dict], selected_level_num: int | None) -> s
             short_title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         )
 
-        svg_parts.append(
-            f"""
-            <g {glow_attr}>
-                {ring}
-                <circle cx="{x}" cy="{y}" r="28" fill="{fill}" stroke="{stroke}" stroke-width="3.5" />
-                <text x="{x}" y="{y + 6}" text-anchor="middle" fill="#ffffff" font-size="17" font-weight="bold" font-family="sans-serif">{badge}</text>
-                <rect x="{x - 165}" y="{y + 36}" width="330" height="44" rx="8" fill="#070d1f" stroke="{stroke}" stroke-width="1.2" opacity="0.95" />
-                <text x="{x}" y="{y + 54}" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="bold" font-family="sans-serif">L{lvl['level_number']}: {safe_title}</text>
-                <text x="{x}" y="{y + 71}" text-anchor="middle" fill="{stroke}" font-size="10.5" font-weight="bold" font-family="monospace">{status_txt}</text>
-            </g>
-            """
-        )
+        svg_parts.extend([
+            f'<g {glow_attr}>',
+            ring,
+            f'<circle cx="{x}" cy="{y}" r="28" fill="{fill}" stroke="{stroke}" stroke-width="3.5" />',
+            f'<text x="{x}" y="{y + 6}" text-anchor="middle" fill="#ffffff" font-size="17" font-weight="bold" font-family="sans-serif">{badge}</text>',
+            f'<rect x="{x - 165}" y="{y + 36}" width="330" height="44" rx="8" fill="#070d1f" stroke="{stroke}" stroke-width="1.2" opacity="0.95" />',
+            f'<text x="{x}" y="{y + 54}" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="bold" font-family="sans-serif">L{lvl["level_number"]}: {safe_title}</text>',
+            f'<text x="{x}" y="{y + 71}" text-anchor="middle" fill="{stroke}" font-size="10.5" font-weight="bold" font-family="monospace">{status_txt}</text>',
+            '</g>',
+        ])
 
     svg_parts.append("</svg>")
-    return "\n".join(svg_parts)
+    return "\n".join(line.strip() for line in "\n".join(svg_parts).splitlines() if line.strip())
 
 
 def render_onboarding_backdrop_svg() -> str:
-    return """
+    raw_svg = """
     <svg viewBox="0 0 1000 190" width="100%" style="background: radial-gradient(circle at 50% 50%, #0f2557 0%, #050811 100%); border: 1px solid #1d4ed8; border-radius: 14px; margin-bottom: 16px;">
-        <defs>
-            <pattern id="onboardGrid" width="35" height="35" patternUnits="userSpaceOnUse">
-                <path d="M 35 0 L 0 0 0 35" fill="none" stroke="#2563eb" stroke-width="0.6" stroke-opacity="0.3"/>
-            </pattern>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#onboardGrid)" />
-        <path d="M 90 130 Q 260 40, 440 110 T 760 75 T 920 115" fill="none" stroke="#3b82f6" stroke-width="4" stroke-dasharray="10,7" />
-        <circle cx="90" cy="130" r="16" fill="#1d4ed8" stroke="#93c5fd" stroke-width="3" />
-        <text x="90" y="135" text-anchor="middle" fill="#fff" font-size="12" font-weight="bold">1</text>
-        <circle cx="440" cy="110" r="16" fill="#0f172a" stroke="#3b82f6" stroke-width="2.5" />
-        <text x="440" y="115" text-anchor="middle" fill="#93c5fd" font-size="12" font-weight="bold">2</text>
-        <circle cx="760" cy="75" r="16" fill="#0f172a" stroke="#1e40af" stroke-width="2" />
-        <text x="760" y="80" text-anchor="middle" fill="#64748b" font-size="12">🔒</text>
-        <circle cx="920" cy="115" r="20" fill="#09132b" stroke="#22d3ee" stroke-width="2.5" />
-        <text x="920" y="121" text-anchor="middle" fill="#22d3ee" font-size="14">🏆</text>
-        <text x="500" y="42" text-anchor="middle" fill="#f8fafc" font-size="22" font-weight="bold" font-family="sans-serif">CREATE A MAP OF YOUR PLAN</text>
-        <text x="500" y="168" text-anchor="middle" fill="#93c5fd" font-size="13" font-family="sans-serif">Turn any exam, skill, or syllabus into an interactive AI-powered quest campaign</text>
+    <defs>
+    <pattern id="onboardGrid" width="35" height="35" patternUnits="userSpaceOnUse">
+    <path d="M 35 0 L 0 0 0 35" fill="none" stroke="#2563eb" stroke-width="0.6" stroke-opacity="0.3"/>
+    </pattern>
+    </defs>
+    <rect width="100%" height="100%" fill="url(#onboardGrid)" />
+    <path d="M 90 130 Q 260 40, 440 110 T 760 75 T 920 115" fill="none" stroke="#3b82f6" stroke-width="4" stroke-dasharray="10,7" />
+    <circle cx="90" cy="130" r="16" fill="#1d4ed8" stroke="#93c5fd" stroke-width="3" />
+    <text x="90" y="135" text-anchor="middle" fill="#fff" font-size="12" font-weight="bold">1</text>
+    <circle cx="440" cy="110" r="16" fill="#0f172a" stroke="#3b82f6" stroke-width="2.5" />
+    <text x="440" y="115" text-anchor="middle" fill="#93c5fd" font-size="12" font-weight="bold">2</text>
+    <circle cx="760" cy="75" r="16" fill="#0f172a" stroke="#1e40af" stroke-width="2" />
+    <text x="760" y="80" text-anchor="middle" fill="#64748b" font-size="12">🔒</text>
+    <circle cx="920" cy="115" r="20" fill="#09132b" stroke="#22d3ee" stroke-width="2.5" />
+    <text x="920" y="121" text-anchor="middle" fill="#22d3ee" font-size="14">🏆</text>
+    <text x="500" y="42" text-anchor="middle" fill="#f8fafc" font-size="22" font-weight="bold" font-family="sans-serif">CREATE A MAP OF YOUR PLAN</text>
+    <text x="500" y="168" text-anchor="middle" fill="#93c5fd" font-size="13" font-family="sans-serif">Turn any exam, skill, or syllabus into an interactive AI-powered quest campaign</text>
     </svg>
     """
-
+    return "\n".join(line.strip() for line in raw_svg.splitlines() if line.strip())
 
 # ==============================================================================
 # AUTHENTICATION VIEW (BLUE & BLACK LOGIN / REGISTER)
