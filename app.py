@@ -1,9 +1,13 @@
 import os
-import json
+import re
+import ssl
 import time
+import random
+import smtplib
 import secrets
 import hashlib
 import sqlite3
+from email.message import EmailMessage
 from datetime import datetime, date, timedelta
 from urllib.parse import urlencode
 from typing import List, Literal
@@ -20,11 +24,11 @@ from google.genai import types
 load_dotenv()
 
 # ==============================================================================
-# PAGE CONFIG & CANVA / AMAZON INSPIRED PROFESSIONAL STUDIO UI
+# PAGE CONFIG & CANVA / AMAZON INSPIRED STUDIO UI
 # ==============================================================================
 st.set_page_config(
-    page_title="QuestMap Studio | AI Learning & Career Roadmaps",
-    page_icon="🧭",
+    page_title="QuestMap Studio | Adventure Learning Worlds",
+    page_icon="🗺️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -43,13 +47,11 @@ html, body, [class*="css"] {
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
-/* Canva-style Clean Studio Canvas */
 .stApp {
     background-color: #f4f6fb;
     color: #0f172a;
 }
 
-/* Organized Sidebar (Clean White with Indigo Accents) */
 section[data-testid="stSidebar"] {
     background-color: #ffffff;
     border-right: 1px solid #e2e8f0;
@@ -58,7 +60,6 @@ section[data-testid="stSidebar"] * {
     color: #1e293b;
 }
 
-/* Top Banner / Amazon-style Marketplace Header */
 .studio-banner {
     background: linear-gradient(120deg, #1e1b4b 0%, #312e81 45%, #4f46e5 80%, #0ea5e9 100%);
     color: #ffffff;
@@ -72,17 +73,15 @@ section[data-testid="stSidebar"] * {
     margin: 0;
 }
 
-/* White Elevated Cards (Amazon Product / Canva Template Card Aesthetic) */
 .studio-card {
     background: #ffffff;
     border: 1px solid #e2e8f0;
     border-radius: 14px;
-    padding: 22px;
+    padding: 24px;
     margin-bottom: 16px;
-    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
 }
 
-/* Stage Cards */
 .stage-card {
     background: #ffffff;
     border: 1px solid #e2e8f0;
@@ -91,7 +90,6 @@ section[data-testid="stSidebar"] * {
     padding: 16px 18px;
     margin-bottom: 8px;
     box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 .stage-card-completed {
     background: #f0fdf4;
@@ -111,28 +109,24 @@ section[data-testid="stSidebar"] * {
     opacity: 0.85;
 }
 
-/* Badges */
 .badge-pill {
     display: inline-block;
     padding: 3px 10px;
     border-radius: 999px;
     font-size: 0.76rem;
     font-weight: 700;
-    letter-spacing: 0.02em;
 }
 .badge-indigo { background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe; }
 .badge-green  { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
-.badge-amber  { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
 .badge-slate  { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
 
-/* Primary Canva-Violet Buttons */
 .stButton > button {
     background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
     color: #ffffff !important;
     border: none;
     border-radius: 10px;
     font-weight: 600;
-    padding: 0.5rem 1rem;
+    padding: 0.55rem 1rem;
     box-shadow: 0 2px 6px rgba(79, 70, 229, 0.25);
     transition: all 0.18s ease;
 }
@@ -148,7 +142,6 @@ section[data-testid="stSidebar"] * {
     transform: none !important;
 }
 
-/* Google Button Link */
 .google-oauth-btn {
     display: flex;
     align-items: center;
@@ -172,7 +165,6 @@ section[data-testid="stSidebar"] * {
     box-shadow: 0 3px 10px rgba(99, 102, 241, 0.15);
 }
 
-/* Inputs */
 .stTextInput > div > div > input,
 .stNumberInput > div > div > input,
 .stSelectbox > div > div > div,
@@ -183,7 +175,6 @@ section[data-testid="stSidebar"] * {
     border-radius: 10px !important;
 }
 
-/* Tabs */
 .stTabs [data-baseweb="tab-list"] {
     gap: 6px;
     background-color: #e2e8f0;
@@ -201,7 +192,6 @@ section[data-testid="stSidebar"] * {
     box-shadow: 0 1px 4px rgba(0,0,0,0.08);
 }
 
-/* Flashcard Box */
 .flashcard-box {
     background: linear-gradient(145deg, #ffffff 0%, #eef2ff 100%);
     border: 2px solid #818cf8;
@@ -217,7 +207,6 @@ section[data-testid="stSidebar"] * {
     margin: 12px 0;
 }
 
-/* Metric Cards */
 div[data-testid="stMetric"] {
     background: #ffffff;
     border: 1px solid #e2e8f0;
@@ -229,11 +218,11 @@ div[data-testid="stMetric"] {
 """
 st.markdown(clean_html(STUDIO_CSS), unsafe_allow_html=True)
 
-DB_PATH = "questmap_v2.db"
+DB_PATH = "questmap_v3.db"
 
 
 # ==============================================================================
-# DATABASE LAYER (SQLite — Users, Sessions, Maps, Levels, Quizzes, Attempts, Flashcards, Tutor)
+# DATABASE LAYER (SQLite)
 # ==============================================================================
 def get_conn():
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
@@ -249,10 +238,9 @@ def init_db():
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT UNIQUE NOT NULL,
-                email TEXT UNIQUE,
+                email TEXT UNIQUE NOT NULL,
                 password_hash TEXT,
                 salt TEXT,
-                recovery_code_hash TEXT,
                 google_sub TEXT UNIQUE,
                 google_email TEXT,
                 avatar_url TEXT DEFAULT '',
@@ -262,6 +250,13 @@ def init_db():
                 streak_days INTEGER DEFAULT 1,
                 last_active_date TEXT DEFAULT '',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS password_otps (
+                email TEXT PRIMARY KEY,
+                otp_hash TEXT NOT NULL,
+                salt TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS sessions (
@@ -352,7 +347,7 @@ init_db()
 
 
 # ==============================================================================
-# AUTHENTICATION, GOOGLE OAUTH2 & SESSION PERSISTENCE
+# PASSWORD VALIDATION, GMAIL OTP EMAIL SENDER & AUTHENTICATION
 # ==============================================================================
 def get_config(key: str, default: str = "") -> str:
     if key in st.session_state and st.session_state[key]:
@@ -363,6 +358,21 @@ def get_config(key: str, default: str = "") -> str:
     except Exception:
         pass
     return os.getenv(key, default).strip()
+
+
+def validate_strict_password(password: str) -> tuple[bool, str]:
+    """Enforces min 12 chars, at least 1 uppercase character, and at least 1 special character."""
+    if len(password) < 12:
+        return False, "Password must be at least 12 characters long."
+    if not re.search(r"[A-Z]", password):
+        return False, "Password must include at least one uppercase letter (A–Z)."
+    if not re.search(r"[!@#$%^&*(),.?\":{}|<>_\-+=\[\]\\\/~`';]", password):
+        return False, "Password must include at least one special character (e.g. ! @ # $ % & *)."
+    return True, "Strong password verified."
+
+
+def is_valid_gmail(email: str) -> bool:
+    return bool(re.match(r"^[a-zA-Z0-9._%+-]+@gmail\.com$", email.strip().lower()))
 
 
 def hash_secret(secret_val: str, salt: str = None) -> tuple[str, str]:
@@ -402,29 +412,34 @@ def delete_session_token(token: str):
             conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
 
 
-def register_user(username: str, email: str, full_name: str, age: int, password: str) -> tuple[bool, str]:
+def register_user_with_gmail(username: str, gmail: str, full_name: str, age: int, password: str) -> tuple[bool, str]:
     username = username.strip().lower()
-    email = email.strip().lower() or None
-    if len(username) < 3 or len(password) < 6:
-        return False, "Username must be at least 3 characters and password at least 6 characters."
+    gmail = gmail.strip().lower()
+
+    if len(username) < 3 or not re.match(r"^[a-z0-9_]+$", username):
+        return False, "Username must be at least 3 characters (letters, numbers, or underscores only)."
+    if not is_valid_gmail(gmail):
+        return False, "Please enter a valid Gmail address ending with @gmail.com."
+
+    valid_pwd, pwd_msg = validate_strict_password(password)
+    if not valid_pwd:
+        return False, pwd_msg
 
     pwd_hash, salt = hash_secret(password)
-    recovery_code = secrets.token_hex(4).upper()  # 8-char recovery key e.g. A3F91C02
-    rec_hash, _ = hash_secret(recovery_code, salt)
     today_str = date.today().isoformat()
 
     try:
         with get_conn() as conn:
             conn.execute(
                 """
-                INSERT INTO users (username, email, password_hash, salt, recovery_code_hash, full_name, age, xp, streak_days, last_active_date)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?)
+                INSERT INTO users (username, email, password_hash, salt, full_name, age, xp, streak_days, last_active_date)
+                VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?)
                 """,
-                (username, email, pwd_hash, salt, rec_hash, full_name.strip(), int(age), today_str),
+                (username, gmail, pwd_hash, salt, full_name.strip(), int(age), today_str),
             )
-        return True, recovery_code
+        return True, "Account created successfully! You can now log in."
     except sqlite3.IntegrityError:
-        return False, "Username or email is already registered."
+        return False, "That username or Gmail address is already registered."
 
 
 def authenticate_user(identifier: str, password: str):
@@ -439,28 +454,83 @@ def authenticate_user(identifier: str, password: str):
     return dict(user) if check_hash == user["password_hash"] else None
 
 
-def reset_user_password(identifier: str, recovery_code: str, new_password: str) -> tuple[bool, str]:
-    ident = identifier.strip().lower()
-    if len(new_password) < 6:
-        return False, "New password must be at least 6 characters."
+def send_gmail_otp(recipient_gmail: str) -> tuple[bool, str]:
+    gmail = recipient_gmail.strip().lower()
     with get_conn() as conn:
-        user = conn.execute(
-            "SELECT * FROM users WHERE username = ? OR email = ?", (ident, ident)
-        ).fetchone()
-        if not user or not user["recovery_code_hash"]:
-            return False, "Account not found or recovery key not set."
-        check_rec, _ = hash_secret(recovery_code.strip().upper(), user["salt"])
-        if check_rec != user["recovery_code_hash"]:
-            return False, "Invalid Recovery Key."
+        user = conn.execute("SELECT id, full_name FROM users WHERE email = ?", (gmail,)).fetchone()
+    if not user:
+        return False, "No account is registered with that Gmail address."
+
+    sender_email = get_config("SMTP_GMAIL_USER")
+    sender_app_pwd = get_config("SMTP_GMAIL_APP_PASSWORD").replace(" ", "")
+    if not sender_email or not sender_app_pwd:
+        return (
+            False,
+            "Gmail OTP SMTP is not configured on the server yet. Set `SMTP_GMAIL_USER` and `SMTP_GMAIL_APP_PASSWORD` in `.env`.",
+        )
+
+    otp_code = f"{random.SystemRandom().randint(0, 999999):06d}"
+    otp_hash, salt = hash_secret(otp_code)
+    expires_at = int(time.time()) + 600  # 10 minutes
+
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO password_otps (email, otp_hash, salt, expires_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(email) DO UPDATE SET otp_hash=excluded.otp_hash, salt=excluded.salt, expires_at=excluded.expires_at
+            """,
+            (gmail, otp_hash, salt, expires_at),
+        )
+
+    msg = EmailMessage()
+    msg["Subject"] = f"{otp_code} is your QuestMap Studio password reset code"
+    msg["From"] = f"QuestMap Studio <{sender_email}>"
+    msg["To"] = gmail
+    msg.set_content(
+        f"Hi {user['full_name'] or 'Learner'},\n\n"
+        f"Your 6-digit password reset verification code is:\n\n"
+        f"    {otp_code}\n\n"
+        f"This OTP expires in 10 minutes. If you did not request a password reset, please ignore this email.\n\n"
+        f"— QuestMap Studio"
+    )
+
+    try:
+        context = ssl.create_default_context()
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=context, timeout=15) as server:
+            server.login(sender_email, sender_app_pwd)
+            server.send_message(msg)
+        return True, f"A 6-digit OTP has been sent to {gmail}. Check your Inbox (or Spam folder)."
+    except Exception as e:
+        return False, f"Failed to send Gmail OTP: {e}"
+
+
+def verify_otp_and_reset_password(recipient_gmail: str, otp_input: str, new_password: str) -> tuple[bool, str]:
+    gmail = recipient_gmail.strip().lower()
+    valid_pwd, pwd_msg = validate_strict_password(new_password)
+    if not valid_pwd:
+        return False, pwd_msg
+
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM password_otps WHERE email = ?", (gmail,)).fetchone()
+        if not row:
+            return False, "Please request an OTP first."
+        if int(time.time()) > row["expires_at"]:
+            conn.execute("DELETE FROM password_otps WHERE email = ?", (gmail,))
+            return False, "This OTP has expired (10-minute limit). Please request a new code."
+
+        check_hash, _ = hash_secret(otp_input.strip(), row["salt"])
+        if check_hash != row["otp_hash"]:
+            return False, "Incorrect 6-digit OTP code."
 
         new_hash, new_salt = hash_secret(new_password)
-        new_rec_code = secrets.token_hex(4).upper()
-        new_rec_hash, _ = hash_secret(new_rec_code, new_salt)
         conn.execute(
-            "UPDATE users SET password_hash = ?, salt = ?, recovery_code_hash = ? WHERE id = ?",
-            (new_hash, new_salt, new_rec_hash, user["id"]),
+            "UPDATE users SET password_hash = ?, salt = ? WHERE email = ?",
+            (new_hash, new_salt, gmail),
         )
-    return True, new_rec_code
+        conn.execute("DELETE FROM password_otps WHERE email = ?", (gmail,))
+
+    return True, "Password reset successful! You can now log in with your new password."
 
 
 def build_google_auth_url(state_val: str = "login") -> str | None:
@@ -516,7 +586,6 @@ def handle_google_oauth_callback(code: str, state: str):
     g_name = g_info.get("name") or g_email.split("@")[0]
     g_pic = g_info.get("picture") or ""
 
-    # Case 1: Linking Google account to an already logged-in user
     if state.startswith("link:"):
         existing_sid = state.split("link:", 1)[1]
         current_user = get_user_by_session(existing_sid)
@@ -533,7 +602,6 @@ def handle_google_oauth_callback(code: str, state: str):
                 )
             return existing_sid, f"Linked Google account ({g_email})!"
 
-    # Case 2: Sign in or auto-register via Google
     with get_conn() as conn:
         user = conn.execute(
             "SELECT * FROM users WHERE google_sub = ? OR email = ?", (g_sub, g_email)
@@ -565,7 +633,7 @@ def handle_google_oauth_callback(code: str, state: str):
 
 
 # ==============================================================================
-# RPG PROGRESSION: XP, RANKS & DAILY STREAKS
+# RPG PROGRESSION & ROADMAP HELPERS
 # ==============================================================================
 def record_activity_and_xp(user_id: int, xp_earned: int = 0):
     today = date.today()
@@ -606,9 +674,6 @@ def get_rank_info(xp: int) -> tuple[str, int, str]:
     return "👑 Grandmaster", 2500, "Max Rank"
 
 
-# ==============================================================================
-# STUDY MAPS & LEVELS DATA HELPERS
-# ==============================================================================
 def get_user_maps(user_id: int) -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(
@@ -656,7 +721,7 @@ def is_level_unlocked(levels: list[dict], level_number: int) -> bool:
 
 
 # ==============================================================================
-# GEMINI AI ENGINE (ROADMAP, STUDY GUIDE, FLASHCARDS, 18-Q QUIZ, DOUBT TUTOR)
+# GEMINI AI ENGINE (HIGH-AVAILABILITY FALLBACK + LOW THINKING)
 # ==============================================================================
 class LevelOutline(BaseModel):
     level_number: int
@@ -679,14 +744,12 @@ class QuizItem(BaseModel):
 
 
 class FlashcardItem(BaseModel):
-    front_text: str = Field(description="Key concept, term, or question prompt.")
-    back_text: str = Field(description="Clear, memorable definition, formula, or answer.")
+    front_text: str
+    back_text: str
 
 
 class LevelModule(BaseModel):
-    study_content: str = Field(
-        description="Structured, comprehensive Markdown study guide with clear headings, real-world examples, and a key takeaways summary."
-    )
+    study_content: str
     flashcards: List[FlashcardItem] = Field(min_length=8, max_length=10)
     questions: List[QuizItem] = Field(min_length=16, max_length=20)
 
@@ -694,43 +757,61 @@ class LevelModule(BaseModel):
 def get_gemini_client() -> genai.Client:
     api_key = get_config("GEMINI_API_KEY")
     if not api_key:
-        raise ValueError("Missing GEMINI_API_KEY. Add it in the sidebar or your server .env / Secrets.")
+        raise ValueError("Missing GEMINI_API_KEY. Add it in the sidebar or your server .env.")
     return genai.Client(api_key=api_key)
+
+
+def get_model_priority_list() -> list[str]:
+    choice = st.session_state.get("selected_ai_model", "Auto (High-Availability)")
+    default_order = [
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+    ]
+    if choice != "Auto (High-Availability)" and choice in default_order:
+        return [choice] + [m for m in default_order if m != choice]
+    return default_order
 
 
 def call_gemini_structured(prompt: str, schema_cls):
     client = get_gemini_client()
-    models_to_try = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
-    last_err = None
-    for model_name in models_to_try:
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=schema_cls,
-                    temperature=0.4,
-                ),
-            )
-            return schema_cls.model_validate_json(response.text)
-        except Exception as e:
-            last_err = e
-            continue
-    raise RuntimeError(f"Gemini generation failed: {last_err}")
+    errors = []
+    for model_name in get_model_priority_list():
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=schema_cls,
+                        temperature=0.4,
+                        thinking_config=types.ThinkingConfig(thinking_level="LOW"),
+                    ),
+                )
+                return schema_cls.model_validate_json(response.text)
+            except Exception as e:
+                err_str = str(e)
+                errors.append(f"{model_name} (try {attempt + 1}): {err_str[:120]}")
+                if ("503" in err_str or "429" in err_str or "UNAVAILABLE" in err_str) and attempt == 0:
+                    time.sleep(2.5)
+                    continue
+                break
+    raise RuntimeError("All Gemini models are temporarily busy:\n" + "\n".join(errors))
 
 
 def generate_and_save_roadmap(user_id: int, full_name: str, age: int, goal: str, current_level: str, timeline: str):
     prompt = f"""
-    Design a structured, milestone-based learning roadmap for:
+    Design a structured, adventure-game learning roadmap for:
     - Learner Name: {full_name}
     - Age: {age}
     - Target Goal / Exam / Skill: {goal}
     - Current Level: {current_level}
     - Target Timeline: {timeline}
 
-    Create 8 to 10 progressive stages from foundational basics (Level 1) to advanced mastery (Final Level).
-    Each stage must have an engaging title and a 2-sentence preview of the topics inside.
+    Create 8 to 10 progressive stages from foundational basics (Level 1) to final mastery (Final Level).
+    Each stage must have an engaging title and a 2-sentence preview of the exact topics inside.
     """
     plan = call_gemini_structured(prompt, RoadmapPlan)
 
@@ -829,142 +910,217 @@ def ask_ai_doubt_tutor(level: dict, goal: str, question: str) -> str:
 
     Student's Question: {question}
 
-    Give a clear, structured, easy-to-understand explanation with a concrete example. Keep it focused and helpful.
+    Give a clear, structured, easy-to-understand explanation with a concrete example.
     """
-    for model_name in ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
-        try:
-            resp = client.models.generate_content(model=model_name, contents=prompt)
-            return resp.text
-        except Exception:
-            continue
-    return "Sorry, I couldn't connect to the AI Tutor right now. Please verify your Gemini API key."
+    for model_name in get_model_priority_list():
+        for attempt in range(2):
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        thinking_config=types.ThinkingConfig(thinking_level="LOW"),
+                    ),
+                )
+                return resp.text
+            except Exception as e:
+                if ("503" in str(e) or "429" in str(e) or "UNAVAILABLE" in str(e)) and attempt == 0:
+                    time.sleep(2.0)
+                    continue
+                break
+    return "All AI models are experiencing a brief traffic spike. Please wait 10 seconds and try again."
 
 
 # ==============================================================================
-# CLICKABLE SVG GAME MAP RENDERER (CANVA / STUDIO LIGHT CANVAS + CLICKABLE NODES)
+# ISOMETRIC MULTI-BIOME ADVENTURE GAME MAP SVG (MATCHING REFERENCE IMAGES)
 # ==============================================================================
-def render_clickable_game_map_svg(levels: list[dict], selected_level_num: int, session_token: str) -> str:
+def render_isometric_adventure_map_svg(levels: list[dict], selected_level_num: int, session_token: str) -> str:
+    """
+    Renders a lush isometric floating-island & multi-biome adventure world
+    (inspired by the user's reference art: sky mist, emerald islands, cascading waterfalls,
+    golden temples, cherry-blossom & volcanic biomes, bridges, and winding stepping-stone paths).
+    """
     n = len(levels)
-    width = 1000
-    row_height = 140
-    height = max(360, ((n + 1) // 2) * row_height + 120)
+    width = 1100
+    row_height = 155
+    height = max(560, ((n + 1) // 2) * row_height + 170)
 
+    # Winding S-curve island coordinates
     coords = []
     for i in range(n):
         row = i // 2
         col = i % 2
         if row % 2 == 1:
             col = 1 - col
-        x = 260 if col == 0 else 740
-        y = 85 + row * row_height
+        x = 290 if col == 0 else 810
+        y = 145 + row * row_height
         coords.append((x, y))
 
-    svg_parts = [
-        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background: linear-gradient(180deg, #ffffff 0%, #eef2ff 100%); border: 1px solid #cbd5e1; border-radius: 16px; box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06);">',
+    svg = [
+        f'<svg viewBox="0 0 {width} {height}" width="100%" style="border-radius:18px; border:2px solid #93c5fd; box-shadow: 0 12px 32px rgba(14, 116, 144, 0.18);">',
         '<defs>',
-        '<pattern id="studioDots" width="28" height="28" patternUnits="userSpaceOnUse">',
-        '<circle cx="2" cy="2" r="1.3" fill="#cbd5e1" />',
-        '</pattern>',
-        '<filter id="nodeShadow" x="-20%" y="-20%" width="140%" height="140%">',
-        '<feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#4f46e5" flood-opacity="0.22" />',
+        '<linearGradient id="skyBackdrop" x1="0" y1="0" x2="0" y2="1">',
+        '<stop offset="0%" stop-color="#bae6fd" />',
+        '<stop offset="45%" stop-color="#e0f2fe" />',
+        '<stop offset="100%" stop-color="#7dd3fc" />',
+        '</linearGradient>',
+        '<linearGradient id="waterfallGrad" x1="0" y1="0" x2="0" y2="1">',
+        '<stop offset="0%" stop-color="#38bdf8" stop-opacity="0.9" />',
+        '<stop offset="100%" stop-color="#e0f2fe" stop-opacity="0.1" />',
+        '</linearGradient>',
+        '<filter id="islandShadow" x="-20%" y="-20%" width="140%" height="150%">',
+        '<feDropShadow dx="0" dy="12" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.22" />',
         '</filter>',
         '</defs>',
-        '<rect width="100%" height="100%" fill="url(#studioDots)" />',
-        '<text x="500" y="30" text-anchor="middle" fill="#64748b" font-size="12" font-weight="700" font-family="sans-serif">CLICK ANY UNLOCKED STAGE NODE ON THE MAP TO LAUNCH ITS ARENA</text>',
+        # Sky & Sun
+        f'<rect width="{width}" height="{height}" fill="url(#skyBackdrop)" />',
+        '<circle cx="550" cy="72" r="36" fill="#fef9c3" opacity="0.95" />',
+        '<circle cx="550" cy="72" r="52" fill="#fef08a" opacity="0.35" />',
+        # Distant Mountain Silhouettes (like Reference Image 1)
+        '<polygon points="0,320 95,110 210,320" fill="#94a3b8" opacity="0.32" />',
+        '<polygon points="140,340 260,145 380,340" fill="#64748b" opacity="0.25" />',
+        '<polygon points="740,330 870,120 1000,330" fill="#94a3b8" opacity="0.3" />',
+        '<polygon points="900,350 1020,155 1120,350" fill="#64748b" opacity="0.24" />',
+        # Drifting Mist Ribbons & Flying Cranes
+        '<path d="M 40 190 Q 260 150, 480 195 T 960 175" fill="none" stroke="#ffffff" stroke-width="16" stroke-linecap="round" opacity="0.45" />',
+        '<path d="M 120 420 Q 420 380, 720 430 T 1060 400" fill="none" stroke="#ffffff" stroke-width="18" stroke-linecap="round" opacity="0.4" />',
+        '<path d="M 120 115 Q 130 105, 140 115 Q 150 105, 160 115" fill="none" stroke="#ffffff" stroke-width="2.5" />',
+        '<path d="M 940 135 Q 950 125, 960 135 Q 970 125, 980 135" fill="none" stroke="#ffffff" stroke-width="2.5" />',
     ]
 
-    # Connecting winding curves
+    # Winding River / Stepping-Stone Adventure Trails Connecting Islands
     for i in range(n - 1):
         x1, y1 = coords[i]
         x2, y2 = coords[i + 1]
         mid_y = (y1 + y2) / 2
         next_unlocked = is_level_unlocked(levels, levels[i + 1]["level_number"])
-        stroke_color = "#10b981" if levels[i]["is_completed"] else ("#6366f1" if next_unlocked else "#cbd5e1")
-        dash = "" if levels[i]["is_completed"] else 'stroke-dasharray="9,7"'
-        svg_parts.append(
-            f'<path d="M {x1} {y1} C {x1} {mid_y}, {x2} {mid_y}, {x2} {y2}" '
-            f'fill="none" stroke="{stroke_color}" stroke-width="5" {dash} stroke-linecap="round" />'
-        )
+        trail_outer = "#0284c7" if levels[i]["is_completed"] else "#94a3b8"
+        trail_inner = "#fde047" if levels[i]["is_completed"] else ("#a855f7" if next_unlocked else "#cbd5e1")
+        svg.extend([
+            f'<path d="M {x1} {y1} C {x1} {mid_y}, {x2} {mid_y}, {x2} {y2}" fill="none" stroke="{trail_outer}" stroke-width="14" stroke-linecap="round" opacity="0.45" />',
+            f'<path d="M {x1} {y1} C {x1} {mid_y}, {x2} {mid_y}, {x2} {y2}" fill="none" stroke="{trail_inner}" stroke-width="6" stroke-dasharray="10,10" stroke-linecap="round" />',
+        ])
 
-    # Interactive Clickable Nodes
+    # Biome Palettes matching Reference Images 1 & 2 (Emerald Meadow, Cherry Blossom, Golden Oasis, Mystic Volcano, Azure Sanctuary)
+    biomes = [
+        {"top": "#4ade80", "cliff": "#15803d", "accent": "#facc15", "tree": "#166534", "water": True},   # Emerald Meadow & Waterfall
+        {"top": "#d8b4fe", "cliff": "#7e22ce", "accent": "#f472b6", "tree": "#db2777", "water": True},   # Cherry Blossom Sky Shrine
+        {"top": "#fcd34d", "cliff": "#b45309", "accent": "#fb7185", "tree": "#15803d", "water": False},  # Golden Citadel Oasis
+        {"top": "#2dd4bf", "cliff": "#0f766e", "accent": "#38bdf8", "tree": "#065f46", "water": True},   # Lagoon & Bridge Island
+        {"top": "#64748b", "cliff": "#1e293b", "accent": "#f97316", "tree": "#334155", "water": False},  # Shadow / Boss Fortress
+    ]
+
     for i, lvl in enumerate(levels):
         x, y = coords[i]
+        biome = biomes[i % len(biomes)]
         unlocked = is_level_unlocked(levels, lvl["level_number"])
         completed = lvl["is_completed"] == 1
         is_selected = selected_level_num == lvl["level_number"]
 
-        if completed:
-            fill = "#10b981"
-            stroke = "#047857"
-            badge = "✓"
-            pill_bg = "#ecfdf5"
-            pill_border = "#10b981"
-            status_txt = f"COMPLETED • BEST {lvl['best_quiz_score']:.0f}%"
-            status_color = "#047857"
-        elif unlocked:
-            fill = "#4f46e5"
-            stroke = "#312e81"
-            badge = str(lvl["level_number"])
-            pill_bg = "#ffffff"
-            pill_border = "#6366f1"
-            status_txt = "CLICK TO ENTER STAGE"
-            status_color = "#4338ca"
-        else:
-            fill = "#e2e8f0"
-            stroke = "#94a3b8"
-            badge = "🔒"
-            pill_bg = "#f8fafc"
-            pill_border = "#cbd5e1"
-            status_txt = "LOCKED STAGE"
-            status_color = "#64748b"
+        # Floating Isometric Island Base + Cliff Rock + Waterfall
+        island_group = [
+            '<g filter="url(#islandShadow)">',
+            # Waterfall cascade on water islands
+            (
+                f'<rect x="{x - 95}" y="{y + 12}" width="24" height="78" rx="6" fill="url(#waterfallGrad)" />'
+                if biome["water"]
+                else ""
+            ),
+            # Isometric 3D cliff underbelly
+            f'<polygon points="{x - 165},{y + 8} {x},{y + 68} {x + 165},{y + 8} {x + 125},{y + 52} {x},{y + 88} {x - 125},{y + 52}" fill="{biome["cliff"]}" />',
+            # Isometric diamond plateau top
+            f'<polygon points="{x},{y - 46} {x + 168},{y + 8} {x},{y + 58} {x - 168},{y + 8}" fill="{biome["top"]}" stroke="#ffffff" stroke-width="2" />',
+            # Stylized Pagoda / Shrine Silhouette & Foliage on Island
+            f'<rect x="{x - 115}" y="{y - 26}" width="28" height="22" rx="3" fill="#fef3c7" stroke="#92400e" stroke-width="1.5" />',
+            f'<polygon points="{x - 122},{y - 26} {x - 101},{y - 42} {x - 80},{y - 26}" fill="{biome["accent"]}" />',
+            f'<circle cx="{x + 108}" cy="{y - 12}" r="14" fill="{biome["tree"]}" />',
+            f'<circle cx="{x + 122}" cy="{y - 6}" r="11" fill="{biome["tree"]}" opacity="0.9" />',
+            '</g>',
+        ]
+        svg.extend(island_group)
 
-        ring = (
-            f'<circle cx="{x}" cy="{y}" r="37" fill="none" stroke="#f59e0b" stroke-width="3" stroke-dasharray="6,4" />'
+        # Interactive Stage Pedestal & Banner
+        if completed:
+            ped_fill = "#10b981"
+            ped_stroke = "#064e3b"
+            badge = "★"
+            banner_bg = "#ecfdf5"
+            banner_border = "#10b981"
+            status_txt = f"CLEARED • {lvl['best_quiz_score']:.0f}%"
+            status_col = "#047857"
+        elif unlocked:
+            ped_fill = "#7c3aed"
+            ped_stroke = "#fef08a"
+            badge = str(lvl["level_number"])
+            banner_bg = "#ffffff"
+            banner_border = "#7c3aed"
+            status_txt = "CLICK TO PLAY STAGE"
+            status_col = "#6d28d9"
+        else:
+            ped_fill = "#334155"
+            ped_stroke = "#94a3b8"
+            badge = "🔒"
+            banner_bg = "#f8fafc"
+            banner_border = "#94a3b8"
+            status_txt = "LOCKED STAGE"
+            status_col = "#475569"
+
+        active_halo = (
+            f'<ellipse cx="{x}" cy="{y + 4}" rx="38" ry="26" fill="none" stroke="#facc15" stroke-width="3.5" stroke-dasharray="6,4" />'
             if is_selected
             else ""
         )
-        shadow = 'filter="url(#nodeShadow)"' if (unlocked or completed) else ""
 
-        short_title = lvl["title"] if len(lvl["title"]) <= 34 else lvl["title"][:31] + "..."
+        short_title = lvl["title"] if len(lvl["title"]) <= 32 else lvl["title"][:29] + "..."
         safe_title = short_title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
         node_svg = [
-            f'<g {shadow} style="cursor: {"pointer" if unlocked else "not-allowed"};">',
-            ring,
-            f'<circle cx="{x}" cy="{y}" r="28" fill="{fill}" stroke="{stroke}" stroke-width="3" />',
-            f'<text x="{x}" y="{y + 6}" text-anchor="middle" fill="{"#ffffff" if (unlocked or completed) else "#475569"}" font-size="16" font-weight="bold" font-family="sans-serif">{badge}</text>',
-            f'<rect x="{x - 168}" y="{y + 36}" width="336" height="46" rx="10" fill="{pill_bg}" stroke="{pill_border}" stroke-width="1.5" />',
-            f'<text x="{x}" y="{y + 55}" text-anchor="middle" fill="#0f172a" font-size="12.5" font-weight="bold" font-family="sans-serif">L{lvl["level_number"]}: {safe_title}</text>',
-            f'<text x="{x}" y="{y + 72}" text-anchor="middle" fill="{status_color}" font-size="10" font-weight="bold" font-family="sans-serif">{status_txt}</text>',
+            f'<g style="cursor: {"pointer" if unlocked else "not-allowed"};">',
+            active_halo,
+            f'<ellipse cx="{x}" cy="{y + 6}" rx="28" ry="18" fill="{ped_stroke}" />',
+            f'<circle cx="{x}" cy="{y - 4}" r="22" fill="{ped_fill}" stroke="#ffffff" stroke-width="3" />',
+            f'<text x="{x}" y="{y + 2}" text-anchor="middle" fill="#ffffff" font-size="15" font-weight="bold" font-family="sans-serif">{badge}</text>',
+            f'<rect x="{x - 155}" y="{y + 26}" width="310" height="44" rx="10" fill="{banner_bg}" stroke="{banner_border}" stroke-width="2" />',
+            f'<text x="{x}" y="{y + 44}" text-anchor="middle" fill="#0f172a" font-size="12" font-weight="800" font-family="sans-serif">L{lvl["level_number"]}: {safe_title}</text>',
+            f'<text x="{x}" y="{y + 61}" text-anchor="middle" fill="{status_col}" font-size="10" font-weight="800" font-family="sans-serif">{status_txt}</text>',
             '</g>',
         ]
 
         if unlocked:
             href = f"?sid={session_token}&lvl={lvl['level_number']}"
-            svg_parts.append(f'<a href="{href}" target="_self" style="text-decoration:none;">')
-            svg_parts.extend(node_svg)
-            svg_parts.append('</a>')
+            svg.append(f'<a href="{href}" target="_self" style="text-decoration:none;">')
+            svg.extend(node_svg)
+            svg.append('</a>')
         else:
-            svg_parts.extend(node_svg)
+            svg.extend(node_svg)
 
-    svg_parts.append("</svg>")
-    return clean_html("\n".join(svg_parts))
+    # Bottom Clouds Framing the Sky World (like Reference Image 1)
+    svg.extend([
+        f'<ellipse cx="140" cy="{height - 12}" rx="170" ry="34" fill="#ffffff" opacity="0.92" />',
+        f'<ellipse cx="520" cy="{height - 6}" rx="210" ry="30" fill="#ffffff" opacity="0.88" />',
+        f'<ellipse cx="940" cy="{height - 10}" rx="190" ry="36" fill="#ffffff" opacity="0.92" />',
+        '</svg>',
+    ])
+    return clean_html("\n".join(svg))
 
 
 # ==============================================================================
-# AUTHENTICATION PAGE (PROFESSIONAL SAAS LOGIN + GOOGLE OAUTH + PASSWORD RESET)
+# AUTHENTICATION FLOW: SEPARATE LOG IN, SIGN UP (GMAIL), & GMAIL OTP RESET PAGES
 # ==============================================================================
 def render_auth_page():
+    if "auth_screen" not in st.session_state:
+        st.session_state["auth_screen"] = "login"  # "login" | "signup" | "reset"
+
     st.markdown(
         clean_html(
             """
-            <div class="studio-banner" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap;">
+            <div class="studio-banner" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
                 <div>
-                    <span style="background:rgba(255,255,255,0.18); padding:4px 12px; border-radius:999px; font-size:0.78rem; font-weight:700;">
-                        QUESTMAP STUDIO • VERSION 2.0
+                    <span style="background:rgba(255,255,255,0.2); padding:4px 12px; border-radius:999px; font-size:0.78rem; font-weight:700;">
+                        QUESTMAP STUDIO • VERSION 3.0
                     </span>
-                    <h1 style="margin-top:8px; font-size:1.9rem;">Turn Any Goal Into an Interactive Learning World</h1>
-                    <p style="opacity:0.92; margin-top:4px;">AI-curated study roadmaps, clickable milestone maps, active-recall flashcards, boss quizzes & analytics.</p>
+                    <h1 style="margin-top:8px; font-size:1.85rem;">Explore Floating Study Worlds & Master Any Skill</h1>
+                    <p style="opacity:0.92; margin-top:4px;">Interactive isometric adventure maps, AI study notes, flashcards, boss quizzes & analytics.</p>
                 </div>
             </div>
             """
@@ -972,56 +1128,38 @@ def render_auth_page():
         unsafe_allow_html=True,
     )
 
-    col_info, col_auth = st.columns([1.15, 1.15], gap="large")
-
-    with col_info:
-        st.markdown(
-            clean_html(
-                """
-                <div class="studio-card">
-                    <h3 style="margin-top:0; color:#1e1b4b;">Why Learners Use QuestMap Studio</h3>
-                    <p style="color:#475569; font-size:0.95rem;">
-                        Built like a creative design workspace combined with structured mastery tracking:
-                    </p>
-                    <hr style="border-color:#e2e8f0;">
-                    <p><strong>🗺️ Visual Milestone Map:</strong> Click directly on stage nodes to unlock structured study guides and track progress visually.</p>
-                    <p><strong>🃏 Active-Recall Flashcards & Notes:</strong> Every stage includes AI flashcards and one-click downloadable study sheets.</p>
-                    <p><strong>🤖 24/7 AI Doubt-Solver Tutor:</strong> Ask questions inside any topic and get instant, contextual explanations.</p>
-                    <p><strong>📊 Deep Mastery Analytics:</strong> Track every quiz attempt, speed, XP rank, and weak topics with interactive Plotly charts.</p>
-                </div>
-                """
-            ),
-            unsafe_allow_html=True,
-        )
-
-    with col_auth:
+    col_left, col_center, col_right = st.columns([0.85, 1.4, 0.85])
+    with col_center:
         st.markdown('<div class="studio-card">', unsafe_allow_html=True)
 
-        # Google Sign-In Banner / Button
-        google_url = build_google_auth_url(state_val="login")
-        if google_url:
-            st.markdown(
-                clean_html(
-                    f"""
-                    <a href="{google_url}" target="_self" class="google-oauth-btn">
-                        <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="20" height="20" />
-                        <span>Continue with Google</span>
-                    </a>
-                    <div style="text-align:center; color:#94a3b8; font-size:0.82rem; margin: 14px 0;">— OR CONTINUE WITH EMAIL / USERNAME —</div>
-                    """
-                ),
-                unsafe_allow_html=True,
-            )
-        else:
-            st.caption("💡 Google Sign-In ready (set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` on your server to enable).")
+        screen = st.session_state["auth_screen"]
 
-        tab_login, tab_signup, tab_reset = st.tabs(["Sign In", "Create Account", "Reset Password"])
+        # ------------------------------------------------------------------
+        # PAGE 1: LOG IN (Existing Username or Gmail + Google OAuth)
+        # ------------------------------------------------------------------
+        if screen == "login":
+            st.markdown("## 🔐 Log In to QuestMap")
+            st.caption("Use your existing **Username** or **Gmail address** to enter your study world.")
 
-        with tab_login:
-            with st.form("v2_login_form"):
-                ident = st.text_input("Email or Username", placeholder="e.g. praneeth or name@gmail.com")
+            google_url = build_google_auth_url(state_val="login")
+            if google_url:
+                st.markdown(
+                    clean_html(
+                        f"""
+                        <a href="{google_url}" target="_self" class="google-oauth-btn">
+                            <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="20" height="20" />
+                            <span>Log In with Google</span>
+                        </a>
+                        <div style="text-align:center; color:#94a3b8; font-size:0.82rem; margin: 14px 0;">— OR LOG IN WITH CREDENTIALS —</div>
+                        """
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+            with st.form("v3_login_form"):
+                ident = st.text_input("Username or Gmail", placeholder="e.g. praneeth or yourname@gmail.com")
                 pwd = st.text_input("Password", type="password", placeholder="Enter your password")
-                submit_login = st.form_submit_button("Sign In to Workspace →", use_container_width=True)
+                submit_login = st.form_submit_button("Log In →", use_container_width=True)
                 if submit_login:
                     user = authenticate_user(ident, pwd)
                     if user:
@@ -1030,49 +1168,133 @@ def render_auth_page():
                         st.session_state["nav_page"] = "Learning Map"
                         st.rerun()
                     else:
-                        st.error("Invalid email/username or password.")
+                        st.error("Invalid Username/Gmail or password.")
 
-        with tab_signup:
-            with st.form("v2_signup_form"):
+            st.markdown("---")
+            b1, b2 = st.columns(2)
+            if b1.button("✨ Sign Up (Create Account)", use_container_width=True):
+                st.session_state["auth_screen"] = "signup"
+                st.rerun()
+            if b2.button("🔑 Forgot Password (Gmail OTP)", use_container_width=True):
+                st.session_state["auth_screen"] = "reset"
+                st.rerun()
+
+        # ------------------------------------------------------------------
+        # PAGE 2: SIGN UP (Dedicated New Page Requiring Gmail + Strict Password)
+        # ------------------------------------------------------------------
+        elif screen == "signup":
+            if st.button("← Back to Log In"):
+                st.session_state["auth_screen"] = "login"
+                st.rerun()
+
+            st.markdown("## ✨ Create Your QuestMap Account")
+            st.caption("Sign up with your **Gmail address** and a strong password.")
+
+            google_url = build_google_auth_url(state_val="login")
+            if google_url:
+                st.markdown(
+                    clean_html(
+                        f"""
+                        <a href="{google_url}" target="_self" class="google-oauth-btn">
+                            <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="20" height="20" />
+                            <span>Sign Up Instantly with Google</span>
+                        </a>
+                        <div style="text-align:center; color:#94a3b8; font-size:0.82rem; margin: 14px 0;">— OR CREATE ACCOUNT WITH GMAIL —</div>
+                        """
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+            with st.form("v3_signup_form"):
                 c1, c2 = st.columns([2, 1])
                 s_name = c1.text_input("Full Name", placeholder="e.g. Mariyala Praneeth")
                 s_age = c2.number_input("Age", min_value=8, max_value=100, value=19)
-                s_user = st.text_input("Username", placeholder="Choose a unique username")
-                s_email = st.text_input("Email Address", placeholder="you@example.com")
-                s_pass = st.text_input("Password (min 6 chars)", type="password")
+                s_user = st.text_input("Choose a Username", placeholder="e.g. praneeth_sec (letters, numbers, _)")
+                s_gmail = st.text_input("Gmail Address", placeholder="yourname@gmail.com")
+                s_pass = st.text_input(
+                    "Create Password",
+                    type="password",
+                    help="Minimum 12 characters, at least 1 uppercase letter (A-Z), and at least 1 special character (!@#$...).",
+                )
                 s_pass2 = st.text_input("Confirm Password", type="password")
-                submit_reg = st.form_submit_button("Create Free Account", use_container_width=True)
 
+                st.info(
+                    "**Password Requirements:**\n"
+                    "- At least **12 characters** long\n"
+                    "- At least **1 uppercase letter** (`A–Z`)\n"
+                    "- At least **1 special character** (`! @ # $ % ^ & *`)"
+                )
+
+                submit_reg = st.form_submit_button("Create Account with Gmail →", use_container_width=True)
                 if submit_reg:
-                    if not s_name.strip() or not s_user.strip():
-                        st.error("Full Name and Username are required.")
+                    if not s_name.strip():
+                        st.error("Please enter your full name.")
                     elif s_pass != s_pass2:
                         st.error("Passwords do not match.")
                     else:
-                        ok, result = register_user(s_user, s_email, s_name, s_age, s_pass)
+                        ok, msg = register_user_with_gmail(s_user, s_gmail, s_name, s_age, s_pass)
                         if ok:
-                            st.success("Account created! Save your 8-character **Recovery Key** below in case you ever need to reset your password:")
-                            st.code(result, language="text")
+                            st.success(msg)
+                            st.session_state["auth_screen"] = "login"
+                            time.sleep(1.2)
+                            st.rerun()
                         else:
-                            st.error(result)
+                            st.error(msg)
 
-        with tab_reset:
-            st.caption("Reset your password using your **Username/Email** and your **8-character Recovery Key**.")
-            with st.form("v2_reset_form"):
-                r_ident = st.text_input("Username or Email")
-                r_key = st.text_input("8-Character Recovery Key", placeholder="e.g. A3F91C02")
-                r_new_pwd = st.text_input("New Password (min 6 chars)", type="password")
-                r_confirm = st.text_input("Confirm New Password", type="password")
-                submit_reset = st.form_submit_button("Update Password", use_container_width=True)
+        # ------------------------------------------------------------------
+        # PAGE 3: PASSWORD RESET VIA GMAIL 6-DIGIT OTP
+        # ------------------------------------------------------------------
+        elif screen == "reset":
+            if st.button("← Back to Log In"):
+                st.session_state["auth_screen"] = "login"
+                st.rerun()
 
-                if submit_reset:
-                    if r_new_pwd != r_confirm:
-                        st.error("New passwords do not match.")
+            st.markdown("## 📧 Reset Password via Gmail OTP")
+            st.caption("We will send a **6-digit verification code** to your registered Gmail address.")
+
+            with st.form("send_otp_form"):
+                otp_gmail = st.text_input(
+                    "Registered Gmail Address",
+                    value=st.session_state.get("otp_target_gmail", ""),
+                    placeholder="yourname@gmail.com",
+                )
+                send_btn = st.form_submit_button("📨 Send 6-Digit OTP to Gmail", use_container_width=True)
+                if send_btn:
+                    if not is_valid_gmail(otp_gmail):
+                        st.error("Enter a valid @gmail.com address.")
                     else:
-                        ok, msg = reset_user_password(r_ident, r_key, r_new_pwd)
+                        ok, msg = send_gmail_otp(otp_gmail)
                         if ok:
-                            st.success("Password updated! Your new Recovery Key (save this):")
-                            st.code(msg, language="text")
+                            st.session_state["otp_target_gmail"] = otp_gmail.strip().lower()
+                            st.success(msg)
+                        else:
+                            st.error(msg)
+
+            st.markdown("---")
+            with st.form("verify_otp_form"):
+                v_gmail = st.text_input(
+                    "Gmail Address",
+                    value=st.session_state.get("otp_target_gmail", ""),
+                    placeholder="yourname@gmail.com",
+                )
+                v_otp = st.text_input("Enter 6-Digit OTP from Gmail", max_chars=6, placeholder="e.g. 482910")
+                v_new_pwd = st.text_input(
+                    "New Password (min 12 chars, 1 uppercase, 1 special char)",
+                    type="password",
+                )
+                v_confirm_pwd = st.text_input("Confirm New Password", type="password")
+                verify_btn = st.form_submit_button("✅ Verify OTP & Update Password", use_container_width=True)
+
+                if verify_btn:
+                    if v_new_pwd != v_confirm_pwd:
+                        st.error("Passwords do not match.")
+                    else:
+                        ok, msg = verify_otp_and_reset_password(v_gmail, v_otp, v_new_pwd)
+                        if ok:
+                            st.success(msg)
+                            st.session_state["auth_screen"] = "login"
+                            time.sleep(1.2)
+                            st.rerun()
                         else:
                             st.error(msg)
 
@@ -1080,13 +1302,12 @@ def render_auth_page():
 
 
 # ==============================================================================
-# ORGANIZED SIDEBAR (PROFILE CARD + NAVIGATION + MULTI-MAP MANAGER + AI CONFIG)
+# ORGANIZED SIDEBAR
 # ==============================================================================
 def render_organized_sidebar(user: dict, user_maps: list[dict], active_map: dict | None, session_token: str):
-    rank_title, next_xp, next_rank_name = get_rank_info(user["xp"] or 0)
+    rank_title, _, _ = get_rank_info(user["xp"] or 0)
 
     with st.sidebar:
-        # 1. Player Profile & RPG Status Card
         avatar_html = (
             f'<img src="{user["avatar_url"]}" style="width:42px; height:42px; border-radius:50%; object-fit:cover; border:2px solid #6366f1;" />'
             if user.get("avatar_url")
@@ -1113,9 +1334,8 @@ def render_organized_sidebar(user: dict, user_maps: list[dict], active_map: dict
             unsafe_allow_html=True,
         )
 
-        # 2. Primary Navigation
         st.markdown("##### 🧭 WORKSPACE")
-        if st.button("🗺️  Learning Map", use_container_width=True):
+        if st.button("🗺️  Adventure Map", use_container_width=True):
             st.session_state["nav_page"] = "Learning Map"
             st.session_state["creating_new_map"] = False
             st.rerun()
@@ -1129,8 +1349,6 @@ def render_organized_sidebar(user: dict, user_maps: list[dict], active_map: dict
             st.rerun()
 
         st.markdown("---")
-
-        # 3. Multi-Map Switcher & Controls
         st.markdown("##### 🗂️ STUDY ROADMAPS")
         if user_maps:
             map_options = {m["id"]: f"{m['goal'][:28]} ({m['current_level']})" for m in user_maps}
@@ -1172,9 +1390,18 @@ def render_organized_sidebar(user: dict, user_maps: list[dict], active_map: dict
             st.caption("No study roadmaps yet.")
 
         st.markdown("---")
-
-        # 4. AI Engine & Session Controls
         st.markdown("##### ⚙️ SYSTEM")
+        st.selectbox(
+            "AI Model",
+            options=[
+                "Auto (High-Availability)",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-4-hydrogen",
+                "gemini-4-neon",
+            ],
+            key="selected_ai_model",
+        )
         if not get_config("GEMINI_API_KEY"):
             key_in = st.text_input("Gemini API Key", type="password", placeholder="Paste AIza... key")
             if key_in:
@@ -1183,7 +1410,7 @@ def render_organized_sidebar(user: dict, user_maps: list[dict], active_map: dict
         else:
             st.caption("🟢 Gemini AI Engine Online")
 
-        if st.button("🚪  Sign Out", use_container_width=True):
+        if st.button("🚪  Log Out", use_container_width=True):
             delete_session_token(session_token)
             st.query_params.clear()
             st.session_state.clear()
@@ -1191,15 +1418,15 @@ def render_organized_sidebar(user: dict, user_maps: list[dict], active_map: dict
 
 
 # ==============================================================================
-# ONBOARDING: CREATE A NEW STUDY ROADMAP
+# ONBOARDING: CREATE A NEW ADVENTURE ROADMAP
 # ==============================================================================
 def render_create_map_view(user: dict, has_existing_maps: bool):
     st.markdown(
         clean_html(
             """
             <div class="studio-banner">
-                <h2>✨ Create a New Learning Roadmap</h2>
-                <p style="margin-top:6px;">Tell QuestMap AI what you want to master, and we will build a structured stage-by-stage campaign with flashcards, quizzes, and a personal AI tutor.</p>
+                <h2>✨ Create a New Adventure Study World</h2>
+                <p style="margin-top:6px;">Enter your learning goal and QuestMap AI will generate floating islands, study guides, flashcards, and boss quizzes.</p>
             </div>
             """
         ),
@@ -1207,33 +1434,33 @@ def render_create_map_view(user: dict, has_existing_maps: bool):
     )
 
     if has_existing_maps:
-        if st.button("← Back to Active Roadmap"):
+        if st.button("← Back to Active Map"):
             st.session_state["creating_new_map"] = False
             st.rerun()
 
     col_l, col_m, col_r = st.columns([0.5, 2.2, 0.5])
     with col_m:
         st.markdown('<div class="studio-card">', unsafe_allow_html=True)
-        with st.form("v2_create_map_form"):
+        with st.form("v3_create_map_form"):
             c1, c2 = st.columns([2, 1])
             full_name = c1.text_input("Your Name", value=user["full_name"] or "")
             age = c2.number_input("Age", min_value=8, max_value=100, value=user["age"] or 19)
 
             goal = st.text_input(
-                "What subject, certification, or skill are you preparing for?",
-                placeholder="e.g. Cisco CCNA 200-301, Python Full-Stack Development, Offensive Cyber Security...",
+                "What plan, certification, or skill are you preparing for?",
+                placeholder="e.g. Cisco CCNA 200-301, Python Full-Stack Development, Cyber Security...",
             )
 
             c3, c4 = st.columns(2)
             current_level = c3.selectbox("Current Skill Level", ["Beginner", "Intermediate", "Advanced"])
-            timeline = c4.text_input("Target Timeline", placeholder="e.g. 6 Weeks, 3 Months, 45 Days")
+            timeline = c4.text_input("Target Timeline", placeholder="e.g. 6 Weeks, 2 Months, 45 Days")
 
-            submitted = st.form_submit_button("🚀 Generate Interactive Roadmap (+50 XP)", use_container_width=True)
+            submitted = st.form_submit_button("🚀 Generate Isometric Adventure Map (+50 XP)", use_container_width=True)
             if submitted:
                 if not full_name.strip() or not goal.strip() or not timeline.strip():
-                    st.error("Please enter your Name, Goal, and Target Timeline.")
+                    st.error("Please fill in your Name, Study Plan/Goal, and Target Timeline.")
                 else:
-                    with st.spinner("🤖 Gemini AI is building your personalized curriculum map..."):
+                    with st.spinner("🤖 Building your floating island curriculum map..."):
                         try:
                             generate_and_save_roadmap(user["id"], full_name, age, goal, current_level, timeline)
                             st.session_state["creating_new_map"] = False
@@ -1245,7 +1472,7 @@ def render_create_map_view(user: dict, has_existing_maps: bool):
 
 
 # ==============================================================================
-# MAIN LEARNING MAP & 4-TAB LEVEL ARENA
+# MAIN ADVENTURE MAP & 4-TAB STAGE ARENA
 # ==============================================================================
 def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], session_token: str):
     completed_count = sum(1 for l in levels if l["is_completed"] == 1)
@@ -1259,10 +1486,10 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
                     <div>
                         <span style="background:rgba(255,255,255,0.2); padding:3px 10px; border-radius:999px; font-size:0.75rem; font-weight:700;">
-                            ACTIVE CAMPAIGN • {study_map['current_level'].upper()}
+                            ACTIVE WORLD • {study_map['current_level'].upper()}
                         </span>
                         <h2 style="margin-top:6px;">{study_map['goal']}</h2>
-                        <p style="font-size:0.9rem; opacity:0.9; margin-top:4px;">Target Timeline: {study_map['timeline']} • Stages Completed: {completed_count}/{total_count} ({pct}%)</p>
+                        <p style="font-size:0.9rem; opacity:0.9; margin-top:4px;">Timeline: {study_map['timeline']} • Islands Cleared: {completed_count}/{total_count} ({pct}%)</p>
                     </div>
                     <div style="background:rgba(255,255,255,0.16); padding:12px 18px; border-radius:12px; text-align:right;">
                         <div style="font-size:0.78rem; opacity:0.85;">PLAYER XP</div>
@@ -1275,7 +1502,6 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
         unsafe_allow_html=True,
     )
 
-    # Check if user clicked a node via URL query param (?lvl=...)
     qp_lvl = st.query_params.get("lvl")
     if qp_lvl and str(qp_lvl).isdigit():
         clicked_num = int(qp_lvl)
@@ -1291,18 +1517,18 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
         selected_num = 1
         st.session_state["selected_level"] = 1
 
-    # 1. Clickable SVG Game Map
-    st.markdown(render_clickable_game_map_svg(levels, selected_num, session_token), unsafe_allow_html=True)
+    # 1. Isometric Floating-Island Adventure Map
+    st.markdown(render_isometric_adventure_map_svg(levels, selected_num, session_token), unsafe_allow_html=True)
 
-    # 2. Stage Overview Cards (Collapsible so the Arena stays close & scannable)
-    with st.expander("📋 View All Campaign Stages & Topic Previews", expanded=False):
+    # 2. All Stages Preview Drawer
+    with st.expander("📋 View All Island Stages & Topic Previews", expanded=False):
         cols = st.columns(2)
         for idx, lvl in enumerate(levels):
             unlocked = is_level_unlocked(levels, lvl["level_number"])
             completed = lvl["is_completed"] == 1
             cls = "stage-card-completed" if completed else ("stage-card" if unlocked else "stage-card-locked")
             badge = (
-                '<span class="badge-pill badge-green">COMPLETED</span>'
+                '<span class="badge-pill badge-green">CLEARED</span>'
                 if completed
                 else ('<span class="badge-pill badge-indigo">UNLOCKED</span>' if unlocked else '<span class="badge-pill badge-slate">LOCKED</span>')
             )
@@ -1312,7 +1538,7 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                         f"""
                         <div class="{cls}">
                             <div style="display:flex; justify-content:space-between; align-items:center;">
-                                <strong>Stage {lvl['level_number']}: {lvl['title']}</strong>
+                                <strong>Island {lvl['level_number']}: {lvl['title']}</strong>
                                 {badge}
                             </div>
                             <p style="margin:6px 0 0 0; font-size:0.86rem; color:#475569;">{lvl['short_description']}</p>
@@ -1322,16 +1548,16 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                     unsafe_allow_html=True,
                 )
                 if unlocked:
-                    if st.button(f"Open Stage {lvl['level_number']}", key=f"open_stg_{lvl['id']}", use_container_width=True):
+                    if st.button(f"Enter Island {lvl['level_number']}", key=f"open_stg_{lvl['id']}", use_container_width=True):
                         st.session_state["selected_level"] = lvl["level_number"]
                         st.rerun()
 
-    # 3. Active Stage Arena
+    # 3. Active Stage Workspace
     active_lvl = next((l for l in levels if l["level_number"] == selected_num), levels[0])
     st.markdown("---")
-    st.markdown(f"### 🎯 Stage {active_lvl['level_number']} Workspace: {active_lvl['title']}")
+    st.markdown(f"### 🏝️ Island {active_lvl['level_number']} Arena: {active_lvl['title']}")
 
-    with st.spinner("🤖 Preparing AI Study Guide, Flashcards & Assessment..."):
+    with st.spinner("🤖 Loading AI Study Guide, Flashcards & Boss Quiz..."):
         try:
             study_notes, flashcards, questions = ensure_level_module(
                 active_lvl, study_map["goal"], study_map["current_level"]
@@ -1344,29 +1570,26 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
         [
             "📖 Study Guide & Export",
             f"🃏 Flashcards ({len(flashcards)})",
-            f"📝 Mastery Quiz ({len(questions)} Qs)",
+            f"📝 Boss Quiz ({len(questions)} Qs)",
             "🤖 AI Doubt-Solver Tutor",
         ]
     )
 
-    # ---------------- TAB 1: STUDY GUIDE & DOWNLOAD ----------------
     with tab_notes:
         dl_col1, dl_col2 = st.columns([3, 1])
-        dl_col1.caption("Read the structured study guide below or download a copy for offline revision.")
-        export_md = f"# Stage {active_lvl['level_number']}: {active_lvl['title']}\n\n{study_notes}"
+        dl_col1.caption("Study the briefing below or download it as a Markdown file for offline review.")
+        export_md = f"# Island {active_lvl['level_number']}: {active_lvl['title']}\n\n{study_notes}"
         dl_col2.download_button(
             label="⬇️ Download Notes (.md)",
             data=export_md,
-            file_name=f"Stage_{active_lvl['level_number']}_{active_lvl['title'][:20].replace(' ', '_')}.md",
+            file_name=f"Island_{active_lvl['level_number']}_{active_lvl['title'][:20].replace(' ', '_')}.md",
             mime="text/markdown",
             use_container_width=True,
         )
-
         st.markdown('<div class="studio-card">', unsafe_allow_html=True)
         st.markdown(study_notes)
         st.markdown("</div>", unsafe_allow_html=True)
 
-    # ---------------- TAB 2: INTERACTIVE FLASHCARDS ----------------
     with tab_cards:
         if flashcards:
             idx_key = f"fc_idx_{active_lvl['id']}"
@@ -1410,7 +1633,6 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                 st.session_state[flip_key] = False
                 st.rerun()
 
-    # ---------------- TAB 3: QUIZ ENGINE (TIMER + RETRY WRONG ONLY + 70% GATE) ----------------
     with tab_quiz:
         missed_qs = [q for q in questions if q["last_missed"] == 1]
 
@@ -1427,11 +1649,9 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
             unsafe_allow_html=True,
         )
 
-        active_questions = (
-            missed_qs if (quiz_mode.startswith("Retry") and len(missed_qs) > 0) else questions
-        )
+        active_questions = missed_qs if (quiz_mode.startswith("Retry") and len(missed_qs) > 0) else questions
         if quiz_mode.startswith("Retry") and len(missed_qs) == 0:
-            st.info("You have no missed questions from your last attempt! Running the Full Stage Quiz.")
+            st.info("No missed questions from your last attempt! Running the Full Stage Quiz.")
 
         timer_start_key = f"q_start_{active_lvl['id']}"
         if timer_start_key not in st.session_state:
@@ -1441,9 +1661,9 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
             elapsed = int(time.time() - st.session_state[timer_start_key])
             remaining = max(0, 15 * 60 - elapsed)
             mins, secs = divmod(remaining, 60)
-            st.warning(f"⏱️ Exam Timer Active — Remaining: **{mins:02d}:{secs:02d}** (Submit before 00:00)")
+            st.warning(f"⏱️ Exam Timer Active — Remaining: **{mins:02d}:{secs:02d}**")
 
-        with st.form(key=f"v2_quiz_form_{active_lvl['id']}"):
+        with st.form(key=f"v3_quiz_form_{active_lvl['id']}"):
             user_answers = {}
             for idx, q in enumerate(active_questions, start=1):
                 st.markdown(f"**Q{idx}. {q['question_text']}**")
@@ -1458,7 +1678,7 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                     options=list(opts.keys()),
                     format_func=lambda k, m=opts: m[k],
                     index=None,
-                    key=f"v2_ans_{active_lvl['id']}_{q['id']}",
+                    key=f"v3_ans_{active_lvl['id']}_{q['id']}",
                     label_visibility="collapsed",
                 )
                 st.markdown("<hr style='border-color:#e2e8f0; margin:10px 0;'>", unsafe_allow_html=True)
@@ -1488,7 +1708,6 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                         review_rows.append((idx, q, picked, is_ok))
 
                     score_pct = round((correct_hits / len(active_questions)) * 100.0, 1)
-                    # Only update official stage best score on Full Stage Quiz (or if all questions covered)
                     new_best = (
                         max(active_lvl["best_quiz_score"], score_pct)
                         if len(active_questions) >= 15
@@ -1523,7 +1742,7 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                 xp_gain = correct_hits * 10
                 record_activity_and_xp(user["id"], xp_earned=xp_gain)
 
-                st.session_state[f"v2_last_res_{active_lvl['id']}"] = {
+                st.session_state[f"v3_last_res_{active_lvl['id']}"] = {
                     "score": score_pct,
                     "correct": correct_hits,
                     "total": len(active_questions),
@@ -1532,11 +1751,11 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                 }
                 st.rerun()
 
-        last_res = st.session_state.get(f"v2_last_res_{active_lvl['id']}")
+        last_res = st.session_state.get(f"v3_last_res_{active_lvl['id']}")
         if last_res:
             if last_res["score"] >= 70.0:
                 st.success(
-                    f"🎉 Great job! Score: **{last_res['score']}%** ({last_res['correct']}/{last_res['total']}) • Earned **+{last_res['xp']} XP**!"
+                    f"🎉 Passed! Score: **{last_res['score']}%** ({last_res['correct']}/{last_res['total']}) • Earned **+{last_res['xp']} XP**!"
                 )
             else:
                 st.error(
@@ -1548,9 +1767,8 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                     icon = "✅" if is_ok else "❌"
                     st.markdown(f"{icon} **Q{idx}:** Picked `{picked}` | Answer `{q['correct_option']}` — *{q['explanation']}*")
 
-    # ---------------- TAB 4: AI DOUBT-SOLVER TUTOR ----------------
     with tab_tutor:
-        st.caption(f"Ask anything about **Stage {active_lvl['level_number']}: {active_lvl['title']}**. Your conversation is saved to this stage.")
+        st.caption(f"Ask any doubt about **Island {active_lvl['level_number']}: {active_lvl['title']}**.")
         with get_conn() as conn:
             history = conn.execute(
                 "SELECT role, content FROM tutor_messages WHERE level_id = ? ORDER BY id ASC", (active_lvl["id"],)
@@ -1561,7 +1779,7 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                 st.markdown(msg["content"])
 
         with st.form(key=f"tutor_form_{active_lvl['id']}", clear_on_submit=True):
-            doubt_q = st.text_input("Ask your AI Tutor a question about this topic...", placeholder="e.g. Can you give me a real-world analogy for this concept?")
+            doubt_q = st.text_input("Ask your AI Tutor...", placeholder="e.g. Explain this concept with a simple real-world example")
             send_doubt = st.form_submit_button("Ask Tutor (+15 XP)", use_container_width=True)
             if send_doubt and doubt_q.strip():
                 with get_conn() as conn:
@@ -1579,20 +1797,20 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
                 record_activity_and_xp(user["id"], xp_earned=15)
                 st.rerun()
 
-    # 4. Stage Completion Gate (Locked until >= 70% quiz score)
+    # 4. Stage Completion Gate (Locked until >= 70%)
     st.markdown("---")
-    st.markdown("#### 🏁 Stage Milestone Gate")
+    st.markdown("#### 🏁 Island Completion Gate")
     can_complete = active_lvl["quiz_passed"] == 1 or active_lvl["best_quiz_score"] >= 70.0
     if not can_complete:
         st.checkbox(
-            f"🔒 Mark Stage {active_lvl['level_number']} Completed (Locked — Pass Full Quiz with 70%+ first | Best: {active_lvl['best_quiz_score']:.0f}%)",
+            f"🔒 Mark Island {active_lvl['level_number']} Completed (Locked — Pass Full Quiz with 70%+ first | Best: {active_lvl['best_quiz_score']:.0f}%)",
             value=False,
             disabled=True,
             key=f"gate_lock_{active_lvl['id']}",
         )
     else:
         checked = st.checkbox(
-            f"✅ Mark Stage {active_lvl['level_number']} as Completed (+150 XP Bonus & Unlocks Stage {active_lvl['level_number'] + 1})",
+            f"✅ Mark Island {active_lvl['level_number']} as Completed (+150 XP & Unlocks Island {active_lvl['level_number'] + 1})",
             value=bool(active_lvl["is_completed"]),
             key=f"gate_open_{active_lvl['id']}",
         )
@@ -1610,7 +1828,7 @@ def render_learning_map_view(user: dict, study_map: dict, levels: list[dict], se
 
 
 # ==============================================================================
-# RICHER PLOTLY ANALYTICS & WEAK-TOPIC RADAR PAGE
+# PLOTLY ANALYTICS PAGE
 # ==============================================================================
 def render_analytics_view(user: dict, study_map: dict | None, levels: list[dict]):
     st.markdown(
@@ -1618,7 +1836,7 @@ def render_analytics_view(user: dict, study_map: dict | None, levels: list[dict]
             """
             <div class="studio-banner">
                 <h2>📊 Performance Analytics & Mastery Insights</h2>
-                <p style="margin-top:4px;">Track quiz attempt progression, stage mastery, XP rank, and weak topics needing revision.</p>
+                <p style="margin-top:4px;">Track quiz attempt progression, island mastery, XP rank, and weak topics needing revision.</p>
             </div>
             """
         ),
@@ -1639,23 +1857,22 @@ def render_analytics_view(user: dict, study_map: dict | None, levels: list[dict]
 
     total_lvls = len(levels)
     done_lvls = sum(1 for l in levels if l["is_completed"] == 1)
-    rank_title, next_xp, _ = get_rank_info(user["xp"] or 0)
+    rank_title, _, _ = get_rank_info(user["xp"] or 0)
     avg_score = sum(a["score_pct"] for a in attempts) / len(attempts) if attempts else 0.0
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Stages Completed", f"{done_lvls} / {total_lvls}")
+    k1.metric("Islands Cleared", f"{done_lvls} / {total_lvls}")
     k2.metric("Total Quiz Attempts", f"{len(attempts)}")
     k3.metric("Avg Attempt Score", f"{avg_score:.1f}%")
     k4.metric("Current Rank", rank_title.split(" ", 1)[1])
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    # Chart Row 1: Stage Best Scores vs Completion + Pass/Fail Donut
     fig1 = make_subplots(
         rows=1,
         cols=2,
         column_widths=[0.68, 0.32],
-        subplot_titles=("Best Score (%) by Stage", "Quiz Attempt Outcomes"),
+        subplot_titles=("Best Score (%) by Island", "Quiz Attempt Outcomes"),
         specs=[[{"type": "xy"}, {"type": "domain"}]],
     )
 
@@ -1711,7 +1928,6 @@ def render_analytics_view(user: dict, study_map: dict | None, levels: list[dict]
     )
     st.plotly_chart(fig1, use_container_width=True)
 
-    # Chart Row 2: Quiz Score Progression Across Attempts Over Time
     if attempts:
         fig2 = go.Figure()
         fig2.add_trace(
@@ -1737,31 +1953,28 @@ def render_analytics_view(user: dict, study_map: dict | None, levels: list[dict]
         )
         st.plotly_chart(fig2, use_container_width=True)
 
-    # Weak-Topic Identification Card
     st.markdown('<div class="studio-card">', unsafe_allow_html=True)
     st.subheader("🎯 Weak-Topic Focus Radar")
-    weak_levels = [
-        l for l in levels if l["best_quiz_score"] > 0 and l["best_quiz_score"] < 75.0
-    ]
+    weak_levels = [l for l in levels if l["best_quiz_score"] > 0 and l["best_quiz_score"] < 75.0]
     if weak_levels:
-        st.caption("These attempted stages scored under 75%—revisit their flashcards or use 'Retry Wrong Answers Only':")
+        st.caption("These attempted islands scored under 75%—revisit their flashcards or use 'Retry Wrong Answers Only':")
         for wl in weak_levels:
-            st.markdown(f"- **Stage {wl['level_number']}: {wl['title']}** — Best Score: `{wl['best_quiz_score']:.1f}%`")
+            st.markdown(f"- **Island {wl['level_number']}: {wl['title']}** — Best Score: `{wl['best_quiz_score']:.1f}%`")
     else:
-        st.success("No weak stages detected yet! Keep conquering unlocked stages.")
+        st.success("No weak stages detected yet! Keep conquering unlocked islands.")
     st.markdown("</div>", unsafe_allow_html=True)
 
 
 # ==============================================================================
-# ACCOUNT & SECURITY PAGE (GOOGLE ACCOUNT LINKING + PROFILE + LOGOUT)
+# ACCOUNT & SECURITY PAGE
 # ==============================================================================
 def render_account_view(user: dict, user_maps: list[dict], session_token: str):
     st.markdown(
         clean_html(
             """
             <div class="studio-banner">
-                <h2>👤 Account, Profile & Connected Logins</h2>
-                <p style="margin-top:4px;">Manage your learner profile, Google account linking, and session security.</p>
+                <h2>👤 Account, Gmail & Security Settings</h2>
+                <p style="margin-top:4px;">Manage your profile, linked Gmail account, and session security.</p>
             </div>
             """
         ),
@@ -1776,20 +1989,17 @@ def render_account_view(user: dict, user_maps: list[dict], session_token: str):
         with st.form("update_profile_form"):
             new_name = st.text_input("Full Name", value=user["full_name"] or "")
             new_age = st.number_input("Age", min_value=8, max_value=100, value=user["age"] or 19)
-            new_email = st.text_input("Email", value=user["email"] or "")
+            st.text_input("Registered Gmail", value=user["email"] or "", disabled=True)
             if st.form_submit_button("Save Profile Changes", use_container_width=True):
-                try:
-                    with get_conn() as conn:
-                        conn.execute(
-                            "UPDATE users SET full_name = ?, age = ?, email = ? WHERE id = ?",
-                            (new_name.strip(), int(new_age), new_email.strip().lower() or None, user["id"]),
-                        )
-                    st.success("Profile updated!")
-                    st.rerun()
-                except sqlite3.IntegrityError:
-                    st.error("That email address is already used by another account.")
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE users SET full_name = ?, age = ? WHERE id = ?",
+                        (new_name.strip(), int(new_age), user["id"]),
+                    )
+                st.success("Profile updated!")
+                st.rerun()
 
-        st.markdown(f"**Username:** `{user['username']}` • **Total Roadmaps:** `{len(user_maps)}` • **Joined:** `{user['created_at']}`")
+        st.markdown(f"**Username:** `{user['username']}` • **Total Maps:** `{len(user_maps)}` • **Joined:** `{user['created_at']}`")
         st.markdown("</div>", unsafe_allow_html=True)
 
     with c2:
@@ -1804,8 +2014,6 @@ def render_account_view(user: dict, user_maps: list[dict], session_token: str):
                             "UPDATE users SET google_sub = NULL, google_email = NULL WHERE id = ?", (user["id"],)
                         )
                     st.rerun()
-            else:
-                st.caption("Set a password before unlinking Google so you don't lose account access.")
         else:
             st.info("Link your Google account for one-click sign-in across devices.")
             link_url = build_google_auth_url(state_val=f"link:{session_token}")
@@ -1822,10 +2030,10 @@ def render_account_view(user: dict, user_maps: list[dict], session_token: str):
                     unsafe_allow_html=True,
                 )
             else:
-                st.caption("Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` on your server to enable Google linking.")
+                st.caption("Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` in `.env` to enable one-click Google linking.")
 
         st.markdown("---")
-        if st.button("🚪 Sign Out of QuestMap Studio", use_container_width=True):
+        if st.button("🚪 Log Out of QuestMap Studio", use_container_width=True):
             delete_session_token(session_token)
             st.query_params.clear()
             st.session_state.clear()
@@ -1834,10 +2042,9 @@ def render_account_view(user: dict, user_maps: list[dict], session_token: str):
 
 
 # ==============================================================================
-# MAIN APPLICATION ROUTER
+# MAIN ROUTER
 # ==============================================================================
 def main():
-    # 1. Handle Google OAuth Callback (?code=...&state=...)
     oauth_code = st.query_params.get("code")
     oauth_state = st.query_params.get("state", "login")
     if oauth_code:
@@ -1849,7 +2056,6 @@ def main():
             st.toast(err)
         st.rerun()
 
-    # 2. Authenticate via persistent URL session token (?sid=...)
     session_token = st.query_params.get("sid", "")
     user = get_user_by_session(session_token)
     if not user:
