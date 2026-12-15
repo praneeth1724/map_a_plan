@@ -773,8 +773,9 @@ def get_groq_client() -> OpenAI:
 def get_groq_model_list() -> list[str]:
     choice = st.session_state.get("selected_ai_model", "Auto (Groq Fastest)")
     default_order = [
-        "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
     ]
     if choice != "Auto (Groq Fastest)" and choice in default_order:
         return [choice] + [m for m in default_order if m != choice]
@@ -793,15 +794,19 @@ def call_groq_structured(prompt: str, schema_cls):
     for model_name in get_groq_model_list():
         for attempt in range(2):
             try:
-                resp = client.chat.completions.create(
-                    model=model_name,
-                    messages=[
+                kwargs = {
+                    "model": model_name,
+                    "messages": [
                         {"role": "system", "content": sys_msg},
                         {"role": "user", "content": prompt},
                     ],
-                    response_format={"type": "json_object"},
-                    temperature=0.3,
-                )
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.3,
+                }
+                if "gpt-oss" in model_name:
+                    kwargs["reasoning_effort"] = "low"
+
+                resp = client.chat.completions.create(**kwargs)
                 raw_json = resp.choices[0].message.content
                 return schema_cls.model_validate_json(raw_json)
             except Exception as e:
@@ -934,11 +939,15 @@ def ask_ai_doubt_tutor(level: dict, goal: str, question: str) -> str:
     )
     for model_name in get_groq_model_list():
         try:
-            resp = client.chat.completions.create(
-                model=model_name,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.4,
-            )
+            kwargs = {
+                "model": model_name,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.4,
+            }
+            if "gpt-oss" in model_name:
+                kwargs["reasoning_effort"] = "low"
+
+            resp = client.chat.completions.create(**kwargs)
             return resp.choices[0].message.content
         except Exception:
             continue
@@ -1382,8 +1391,9 @@ def render_organized_sidebar(user: dict, user_maps: list[dict], active_map: dict
             "Model",
             options=[
                 "Auto (Groq Fastest)",
-                "llama-3.3-70b-versatile",
-                "llama-3.1-8b-instant",
+                "openai/gpt-oss-20b",
+                "openai/gpt-oss-120b",
+                "qwen/qwen3.8-27b",
             ],
             key="selected_ai_model",
         )
